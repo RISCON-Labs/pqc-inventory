@@ -1,0 +1,17 @@
+{
+  "target_name": "example-org-estate",
+  "repos": [
+    "."
+  ],
+  "domains": [
+    "example.com"
+  ],
+  "zones": [
+    "example.com"
+  ],
+  "exclude_path_prefixes": [
+    "/path/to/private-keys",
+    "/path/to/raw-vault"
+  ],
+  "include_ssh_pub": false
+}

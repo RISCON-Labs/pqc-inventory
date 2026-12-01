@@ -1,0 +1,120 @@
+"""CycloneDX v1.6 CBOM (Cryptographic Bill of Materials) emitter."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import uuid
+
+from . import __version__
+from .scanners import CryptoFinding
+
+
+def build_cyclonedx_cbom(
+    findings: list[CryptoFinding],
+    target_name: str = "riscon-labs-estate",
+    deterministic_seed: str | None = None,
+) -> dict:
+    """Serialize CryptoFinding items into a CycloneDX 1.6 CBOM document with broken/survives/unknown counts."""
+    counts_ko = {"깨짐": 0, "버팀": 0, "모름": 0}
+    counts_en = {"broken": 0, "survives": 0, "unknown": 0}
+    by_surface: dict[str, int] = {}
+
+    components: list[dict] = []
+    dep_refs: list[str] = []
+
+    for idx, f in enumerate(findings, 1):
+        counts_ko[f.spec.verdict_ko] += 1
+        counts_en[f.spec.verdict_en] += 1
+        by_surface[f.surface] = by_surface.get(f.surface, 0) + 1
+
+        digest_id = hashlib.sha256(f"{idx}:{f.surface}:{f.location}:{f.spec.canonical}".encode("utf-8")).hexdigest()[:16]
+        bom_ref = f"cbom-{idx:05d}-{digest_id}"
+        dep_refs.append(bom_ref)
+
+        asset_type = "certificate" if f.surface in ("cert", "tls-cert") else (
+            "protocol" if f.surface in ("tls-kex", "tls-cipher") else (
+                "related-crypto-material" if f.surface == "ssh-key" else "algorithm"
+            )
+        )
+        crypto_props: dict = {
+            "assetType": asset_type,
+            "algorithmProperties": {
+                "primitive": f.spec.primitive,
+                "classicalSecurityLevel": f.spec.classical_bits,
+                "nistQuantumSecurityCategory": f.spec.quantum_cat,
+            },
+        }
+        if f.spec.oid:
+            crypto_props["oid"] = f.spec.oid
+
+        props = [
+            {"name": "riscon:pqc:verdict", "value": f.spec.verdict_ko},
+            {"name": "riscon:pqc:verdict_en", "value": f.spec.verdict_en},
+            {"name": "riscon:pqc:surface", "value": f.surface},
+            {"name": "riscon:pqc:location", "value": f.location},
+            {"name": "riscon:pqc:raw_algorithm", "value": f.raw_algorithm},
+            {"name": "riscon:pqc:replacement_standard", "value": f.spec.replacement},
+            {"name": "riscon:pqc:reason", "value": f.spec.reason},
+        ]
+        for mk, mv in sorted(f.metadata.items()):
+            props.append({"name": f"riscon:pqc:meta:{mk}", "value": str(mv)})
+
+        components.append({
+            "type": "cryptographic-asset",
+            "bom-ref": bom_ref,
+            "name": f.spec.canonical,
+            "description": f.evidence,
+            "cryptoProperties": crypto_props,
+            "evidence": {
+                "occurrences": [{"location": f.location}],
+            },
+            "properties": props,
+        })
+
+    serial = (
+        f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_OID, deterministic_seed)}"
+        if deterministic_seed
+        else f"urn:uuid:{uuid.uuid4()}"
+    )
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "serialNumber": serial,
+        "version": 1,
+        "metadata": {
+            "timestamp": now_iso,
+            "tools": {
+                "components": [
+                    {
+                        "type": "application",
+                        "name": "pqc-inventory",
+                        "version": __version__,
+                        "vendor": "RISCON Labs",
+                    }
+                ]
+            },
+            "component": {
+                "type": "application",
+                "bom-ref": f"root-{target_name}",
+                "name": target_name,
+            },
+            "properties": [
+                {"name": "riscon:pqc:premise", "value": "RSA-2048 broken due to quantum Shor cause; replace all classical public-key, keep symmetric/hash"},
+                {"name": "riscon:pqc:standards_verified", "value": "FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), SP 800-208 (LMS/XMSS), RFC 10024 (X25519MLKEM768)"},
+                {"name": "riscon:pqc:total_findings", "value": str(len(findings))},
+                {"name": "riscon:pqc:count_깨짐", "value": str(counts_ko["깨짐"])},
+                {"name": "riscon:pqc:count_버팀", "value": str(counts_ko["버팀"])},
+                {"name": "riscon:pqc:count_모름", "value": str(counts_ko["모름"])},
+                {"name": "riscon:pqc:surfaces_json", "value": str(dict(sorted(by_surface.items())))},
+            ],
+        },
+        "components": components,
+        "dependencies": [
+            {
+                "ref": f"root-{target_name}",
+                "dependsOn": dep_refs,
+            }
+        ],
+    }

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pqc-inventory"
+version = "0.2.0"
+description = "Post-Quantum Cryptographic Asset Inventory & CycloneDX 1.6 CBOM Generator"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "Apache-2.0"}
+authors = [{name = "RISCON Labs", email = "20432444+RISCON-Labs@users.noreply.github.com"}]
+dependencies = []
+
+[project.scripts]
+pqc-inventory = "pqc_inventory.cli:main"

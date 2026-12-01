@@ -1,0 +1,10 @@
+pqc-inventory
+Copyright (c) 2026 RISCON Co., Ltd. and pqc-inventory Contributors
+
+This product is dual-licensed under MIT OR Apache-2.0 (see LICENSE-MIT and
+LICENSE-APACHE). This file is the NOTICE file referred to in Section 4(d) of
+the Apache License, Version 2.0.
+
+No third-party source code is vendored in this repository. Runtime features use
+standard language libraries and standard system tools (such as OpenSSL or Go's
+standard library crypto/tls when invoked for live TLS probing).
