@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from .cbom import build_cyclonedx_cbom
+from .runtime_scan import scan_runtime_processes
 from .scanners import CryptoFinding, scan_live_domains, scan_repository, scan_ssh_pubkey_file
 from .targets import load_target_config
 
@@ -16,12 +17,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate a CycloneDX 1.6 Post-Quantum CBOM.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_scan = sub.add_parser("scan", help="Scan repositories and/or live TLS/DNS endpoints")
+    p_scan = sub.add_parser("scan", help="Scan repositories, live TLS/DNS endpoints, and/or runtime process libraries")
     p_scan.add_argument("--config", default=os.environ.get("PQC_INVENTORY_CONFIG", ""), help="External JSON target config (see targets.example.json)")
     p_scan.add_argument("--repo", action="append", default=[], help="Repository path to scan (repeatable)")
     p_scan.add_argument("--domain", action="append", default=[], help="TLS domain to probe (repeatable)")
     p_scan.add_argument("--zone", action="append", default=[], help="DNS zone for DNSSEC/DKIM check (repeatable)")
     p_scan.add_argument("--include-ssh-pub", action="store_true", help="Scan ~/.ssh/*.pub public keys (never opens private keys)")
+    p_scan.add_argument("--runtime-scan", action="store_true", help="Read-only scan of listening TCP processes' linked crypto libraries (zero memory/key reads)")
+    p_scan.add_argument("--runtime-binary", action="append", default=[], help="Additional binary path to inspect linked crypto libraries read-only (repeatable)")
     p_scan.add_argument("--target-name", default="pqc-inventory-scan")
     p_scan.add_argument("--out", required=True, help="Output CycloneDX 1.6 JSON path")
 
@@ -65,6 +68,12 @@ def main(argv: list[str] | None = None) -> int:
     if domains or zones:
         findings.extend(scan_live_domains(domains, zones))
 
+    runtime_findings_count = 0
+    if args.runtime_scan or args.runtime_binary:
+        rt = scan_runtime_processes(extra_binaries=args.runtime_binary)
+        runtime_findings_count = len(rt)
+        findings.extend(rt)
+
     cbom = build_cyclonedx_cbom(findings, target_name=target_name)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -76,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         "repos_scanned": scanned_repos,
         "domains_probed": len(domains),
         "zones_probed": len(zones),
+        "runtime_findings": runtime_findings_count,
         "total_findings": len(findings),
         "깨짐": int(props["riscon:pqc:count_깨짐"]),
         "버팀": int(props["riscon:pqc:count_버팀"]),

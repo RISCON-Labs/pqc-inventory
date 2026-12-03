@@ -13,7 +13,7 @@ Assuming integer factorization and discrete logarithm primitives (RSA, DH, DSA, 
 - **`모름` (`unknown`)**: Dynamically resolved runtime algorithms, unsigned DNS zones, unobserved DKIM selectors, or unreachable endpoints.
 
 ## Safety Boundaries (Fail-Closed)
-`pqc-inventory` strictly blocks opening secret keys (`keys/`, `*.key`, `*.p12`, `id_rsa`, `id_ed25519`, PEM files containing `PRIVATE KEY`), `.env` / `.dev.vars` files, release staging folders, and raw data vaults.
+`pqc-inventory` strictly blocks opening secret keys (`keys/`, `*.key`, `*.p12`, `id_rsa`, `id_ed25519`, PEM files containing `PRIVATE KEY`), `.env` / `.dev.vars` files, release staging folders, raw data vaults, and process memory or environment dumps (`/proc/*/mem`, `/proc/*/environ`, `/proc/*/fd/*`).
 
 ## Usage
 ```bash
@@ -22,6 +22,9 @@ python3 -I pqc-inventory.py scan \
   --domain example.com \
   --zone example.com \
   --out cbom.json
+
+# Read-only runtime scan of listening TCP processes' linked crypto libraries (otool -L / ldd, zero memory/key reads):
+python3 -I pqc-inventory.py scan --runtime-scan --out runtime-cbom.json
 
 # Or load targets and extra excluded prefixes from an external JSON file (see targets.example.json):
 python3 -I pqc-inventory.py scan --config targets.example.json --out cbom.json
