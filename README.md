@@ -1,55 +1,117 @@
 # pqc-inventory
 
-Scans repositories, live TLS and DNS endpoints, and running processes for cryptographic algorithms and writes a CycloneDX 1.6 CBOM.
+Post-quantum cryptographic asset discovery and CycloneDX 1.6 CBOM generator for polyglot repositories, configuration files, public certificates/keys, live TLS/DNS endpoints, and read-only runtime linked-library tables.
 
 ## Premise and Classification
 
-The tool assumes Shor's algorithm breaks integer-factorization and discrete-logarithm primitives, and sorts every finding into three classes:
+Assuming Shor's algorithm breaks integer-factorization and discrete-logarithm primitives, `pqc-inventory` assigns every finding both a 3-way operational verdict and a 6-class quantum-readiness status (`riscon:pqc:quantum_status`) in CycloneDX 1.6 CBOM properties:
 
-- **`깨짐` (`broken`)**: Two groups that require replacement or migration: classical public-key primitives vulnerable to Shor's algorithm (`RSA`, `DH`, `DSA`, `ECDH`, `X25519`, `ECDSA`, `Ed25519`, `RS256`, `ES256`, `EdDSA`, etc.) and already classically broken hashes or ciphers (`MD5`, `SHA-1`, `DES`, `3DES`, `RC4`).
-- **`버팀` (`survives`)**: Symmetric ciphers, cryptographic hashes, MACs, and KDFs (`AES-256-GCM`, `ChaCha20-Poly1305`, `SHA-256`, `SHA-384`, `SHA-512`, `SHA3-*`, `SHAKE*`, `HMAC-*`, `HS256+`, `HKDF`, `Argon2id`) plus NIST post-quantum and hybrid standards:
+- **`깨짐` (`broken`)**: Classical asymmetric primitives (`QUANTUM_VULNERABLE`: `RSA`, `DH`, `DSA`, `ECDH`, `X25519`, `X448`, `ECDSA`, `Ed25519`, `Ed448`, `RS256`, `ES256`, `EdDSA`) and classically broken symmetric/hash primitives (`SYMMETRIC_WEAK` / `HASH_WEAK`: `MD5`, `SHA-1`, `DES`, `3DES`, `RC4`, `RC2`, `Blowfish`, `AES-ECB`, `JWT alg=none`).
+- **`버팀` (`survives`)**: Strong symmetric ciphers, hashes, MACs, and KDFs (`SYMMETRIC_STRONG` / `HASH_STRONG`: `AES`, `ChaCha20-Poly1305`, `SHA-2`, `SHA-3`, `BLAKE2/3`, `HMAC`, `HKDF`, `PBKDF2`, `scrypt`, `Argon2`) and standardized post-quantum or hybrid schemes (`QUANTUM_SAFE_PQC`):
   - Key Encapsulation: **ML-KEM** ([NIST FIPS 203](https://csrc.nist.gov/pubs/fips/203/final))
   - Digital Signatures: **ML-DSA** ([NIST FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)), **SLH-DSA** ([NIST FIPS 205](https://csrc.nist.gov/pubs/fips/205/final))
-  - Stateful Firmware Signatures: **LMS / HSS / XMSS** ([NIST SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final))
-  - Hybrid TLS 1.3 Key Exchange: **X25519MLKEM768**, **SecP256r1MLKEM768**, **SecP384r1MLKEM1024** ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.txt))
+  - Stateful Hash-Based Signatures: **LMS / HSS / XMSS** ([NIST SP 800-208](https://csrc.nist.gov/pubs/sp/800/208/final))
+  - Hybrid TLS/SSH Key Exchange: **X25519MLKEM768**, **SecP256r1MLKEM768**, **SecP384r1MLKEM1024**, **mlkem768x25519-sha256**, **sntrup761x25519-sha512** ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.txt))
 - **`모름` (`unknown`)**: Dynamically resolved runtime algorithms, unsigned DNS zones, unobserved DKIM selectors, or unreachable endpoints.
+
+## Supported Static & Runtime Surfaces (`v0.6.0`)
+
+- **Source code**: Python, Go, Java, JavaScript/TypeScript, Rust, C, and C++ (`pqc_inventory/lang_scanners.py` + `pqc_inventory/scanners.py`).
+- **Certificates & public keys**: X.509 certificates and chains, SPKI public keys, OpenSSH public keys and `-cert.pub` wire headers (strictly public headers only).
+- **Infrastructure & protocol configs**: nginx, Envoy, HAProxy, Kubernetes/ingress/cert-manager YAML, `sshd_config`/`ssh_config`, `openssl.cnf`, `java.security`, and shell invocations.
+- **Live & runtime surfaces**: TLS/DNS endpoint probes and read-only dynamic library linkage inspection (`otool -L` on macOS, `ldd` on Linux in the frozen `v0.6.0` release).
 
 ## Safety Boundaries (Fail-Closed)
 
-`pqc-inventory` strictly blocks opening secret keys (`keys/`, `*.key`, `*.p12`, `id_rsa`, `id_ed25519`, PEM files containing `PRIVATE KEY`), `.env` / `.dev.vars` files, release staging folders, raw data vaults, and process memory or environment dumps (`/proc/*/mem`, `/proc/*/environ`, `/proc/*/fd/*`).
-
-On Linux, runtime library inspection prefers static ELF `DT_NEEDED` parsing (`readelf -d`, then `objdump -p`) so the target binary and its ELF interpreter are not executed; `ldd` is used only as a last-resort fallback when neither static parser is installed. On macOS, it uses `otool -L`.
+`pqc-inventory` refuses to open secret keys (`keys/`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_ed25519`, or any PEM containing `PRIVATE KEY`), `.env` / `.dev.vars` files, release staging directories, raw data vaults, and process memory or environment dumps (`/proc/*/mem`, `/proc/*/environ`, `/proc/*/fd/*`). Public `.pem`/`.crt`/`.pub` files are header-checked before parsing.
 
 ## Usage
 
 ```bash
+# Scan a repository, live TLS endpoint, and DNS zone into a CycloneDX 1.6 CBOM:
 python3 -I pqc-inventory.py scan \
   --repo /path/to/repo \
   --domain example.com \
   --zone example.com \
   --out cbom.json
 
-# Read-only runtime scan of listening TCP processes' linked crypto libraries (otool -L on macOS; readelf -d / objdump -p on Linux):
+# Read-only runtime scan of listening TCP processes' linked crypto libraries:
 python3 -I pqc-inventory.py scan --runtime-scan --out runtime-cbom.json
 
-# Inspect a specific executable binary's linked crypto libraries alongside or without listening processes:
-python3 -I pqc-inventory.py scan --runtime-scan --runtime-binary /path/to/executable --out runtime-cbom.json
+# Inspect a specific executable binary's linked crypto libraries:
+python3 -I pqc-inventory.py scan --runtime-scan --runtime-binary /usr/bin/openssl --out runtime-cbom.json
 
 # Or load targets and extra excluded prefixes from an external JSON file (see targets.example.json):
 python3 -I pqc-inventory.py scan --config targets.example.json --out cbom.json
 ```
 
-## Tests
+## Unit Tests
 
 ```bash
 python3 -I -m unittest discover -s tests -v
 ```
 
-## What It Does Not Claim
+All 38 unit tests covering the core scanner, multi-language ecosystems (`v0.5`), `v0.6` completeness, and read-only runtime scanning run in under 1 second with Python standard library dependencies only.
 
-- Runtime library scanning inspects dynamic linkage tables only; statically linked or vendored cryptographic code is not detected.
-- A `버팀` (`survives`) label classifies the algorithm family only; it does not verify key sizes, parameter choices, side-channel resistance, or protocol configuration.
-- Items marked `모름` (`unknown`) require manual review against runtime configuration or live TLS/DNS policy.
+## Blind Holdout Benchmark (`v0.6.0`, Attempt 3 — `holdout_a3`)
+
+The frozen `v0.6.0` package (`pqc_inventory/*`, `tests/*`, `pyproject.toml`, `pqc-inventory.py` byte-identical to frozen manifest `b4c8939282035083b5cbaaf62a0da3931663607f3eba92c48474858ff4f1922d`) was evaluated once on an unseen blind holdout (`holdout_a3`, permanently retired after grading) authored by an independent model family:
+
+- **Corpus (`holdout_a3`)**: 24 projects (6 verbatim OSS repos — `pallets/werkzeug`, `FiloSottile/mkcert`, `ciaranj/node-oauth`, `sfackler/rust-openssl`, `apache/commons-codec`, `openssl/openssl` `demos/` — plus 18 authored projects), 262 files, 535 ground-truth findings across all 30 canonical families and 6 quantum classes, 65 clean hard-negative files, 0% overlap with prior splits, 0 private keys.
+- **Prior retired attempts (transparently recorded)**:
+  - Attempt 1 (`v0.4.0`, retired holdout S1, receipt `S-20261207-3374`): **MISS** — Det F1 `0.7927`, VW F1 `0.8270`, HN file FPR `0.0000`.
+  - Attempt 2 (`v0.5.0`, retired holdout A2, receipt `S-20261207-3427`): **MISS** — Det F1 `0.8970` (`P 0.9926 / R 0.8182`), VW F1 `0.8916`, HN file FPR `0.0149`.
+- **Attempt 3 locked results (`v0.6.0`, retired holdout A3, receipt `S-20261207-3443` `HIT`)**:
+  - Detection Micro-F1: **`0.9319`** (`P 0.9874 / R 0.8822`; `TP 472 / FP 6 / FN 63`; `0.797s`)
+  - 6-Class Quantum Micro-F1: **`0.9319`** (see caveat below)
+  - Vulnerable/Weak Slice Micro-F1: **`0.9175`** (`P 0.9785 / R 0.8636`; `TP 228 / FP 5 / FN 36`)
+  - Hard-Negative File FPR: **`0.0000`** (`0 / 65` files)
+  - Paired project-clustered bootstrap (`B = 10,000`, `seed = 20261204`): **`14 / 14`** Det & Q6 95% CI lower bounds `> 0` across all 7 pinned public OSS baselines.
+
+| Tool / Baseline | Det F1 | TP / FP / FN | HN File FPR | ΔDet F1 vs. `v0.6.0` [95% CI] |
+|---|---:|---:|---:|---:|
+| **`pqc-inventory v0.6.0`** | **0.9319** | 472 / 6 / 63 | **0.0000** | — |
+| `crypto_detector` (`Wind-River@d6156a81`) | 0.4917 | 312 / 422 / 223 | 0.6462 | +0.4402 [+0.3289, +0.5615] |
+| `oss_ensemble_union` (5 OSS tools below) | 0.3916 | 187 / 233 / 348 | 0.4154 | +0.5403 [+0.4500, +0.6318] |
+| `pqblocks_scan` (`v0.1.0`) | 0.3246 | 148 / 229 / 387 | 0.4154 | +0.6073 [+0.5100, +0.7046] |
+| `cbomkit_theia` (`v0.7.1`) | 0.1060 | 30 / 1 / 505 | 0.0000 | +0.8259 [+0.6906, +0.9399] |
+| `semgrep_oss_crypto` (`1.188.0`, 147 rules) | 0.0614 | 17 / 2 / 518 | 0.0000 | +0.8705 [+0.8010, +0.9304] |
+| `gosec` (`v2.30.0`, Go AST only) | 0.0330 | 9 / 1 / 526 | 0.0000 | +0.8989 [+0.8264, +0.9554] |
+| `bandit` (`1.9.4`, Python AST only) | 0.0221 | 6 / 2 / 529 | 0.0000 | +0.9098 [+0.8502, +0.9602] |
+
+Negative controls on `holdout_a3`: `ctrl_empty` Det F1 `0.0000`, `ctrl_shifted_labels` Det F1 `0.0908`, `ctrl_naive_grep` Det F1 `0.4899` (HN file FPR `0.6923`).
+
+Seal receipts (`sillok.risconlabs.com`): Freeze `S-20261207-3437`, Static Audit `S-20261207-3440`, Holdout Snapshot `S-20261207-3441`, Pre-Lock Prediction `S-20261207-3442`, Official Resolution `S-20261207-3443`.
+
+## Explicit Limitations and What This Tool Does Not Claim
+
+- **Recall gaps in `v0.6.0`**: OpenSSH config recall `0.444` (`TP 12 / FN 15`), C source recall `0.710` (`TP 44 / FN 18`), Rust source recall `0.795` (`TP 31 / FN 8`), and `HASH_WEAK` status recall `0.639` (`TP 23 / FN 13`). Over half of all false negatives (`33 / 63`) occurred in two projects.
+- **Source-file false positives (`FP = 6`)**: 5 ECDSA reports in ECDH-only curve files (Go 2, Python 1, Rust 1, C 1) and 1 Go HMAC FP in an MD5/SHA-1 file (`0` FPs on the 65 hard-negative files).
+- **`Q6 == Det` structural caveat**: On `holdout_a3`, 6-class Quantum F1 equals Detection F1 identically for every evaluated tool because each ground-truth family maps 1:1 to a single `quantum_status`. Effectively, the gate enforced 3 independent metric floors (Detection, Vulnerable/Weak slice, Hard-Negative FPR).
+- **Closed commercial tools excluded**: Commercial enterprise PQC scanners were not evaluated and are explicitly excluded from all comparisons and claims.
+- **Single-language linters**: `bandit` (Python AST only) and `gosec` (Go AST only) score low by design on a 16-surface polyglot corpus.
+- **Scope & static/runtime limits**: Large-scale production monorepo runtime comparisons were not evaluated in `holdout_a3`. Runtime library scanning inspects dynamic linkage tables only; statically linked or vendored cryptographic code is not detected. A `survives` (`버팀`) label classifies the algorithm family only and does not verify key sizes, parameter choices, side-channel resistance, or protocol configuration.
+
+## Reproducing the Benchmark
+
+The retired `holdout_a3` benchmark corpus (`24` projects / `262` files), ground-truth catalog (`holdout_a3_catalog.json`), SHA-256 manifest (`HOLDOUT_A3_SHA256SUMS.txt`), provenance report (`PROVENANCE_A3.md`), ground-truth specification (`GROUND_TRUTH_SPEC.md`), and evaluation scripts (`grade_pqc_lock.py`, `pqc_eval_common.py`) are published as release assets on GitHub Release [`v0.6.0`](https://github.com/RISCON-Labs/pqc-inventory/releases/tag/v0.6.0):
+
+```bash
+# 1. Clone tag v0.6.0 and verify repository checksums & unit tests
+git clone --branch v0.6.0 --depth 1 https://github.com/RISCON-Labs/pqc-inventory.git
+cd pqc-inventory
+sha256sum -c SHA256SUMS.txt
+python3 -I -m unittest discover -s tests -v
+
+# 2. Download and verify the retired holdout_a3 benchmark bundle from Release v0.6.0
+curl -fLO https://github.com/RISCON-Labs/pqc-inventory/releases/download/v0.6.0/pqc-inventory-v0.6.0-holdout-a3.tar.gz
+curl -fLO https://github.com/RISCON-Labs/pqc-inventory/releases/download/v0.6.0/pqc-inventory-v0.6.0-holdout-a3.tar.gz.sha256
+sha256sum -c pqc-inventory-v0.6.0-holdout-a3.tar.gz.sha256
+tar -xzf pqc-inventory-v0.6.0-holdout-a3.tar.gz
+(cd pqc-inventory-v0.6.0-holdout-a3/holdout_a3 && sha256sum -c ../HOLDOUT_A3_SHA256SUMS.txt)
+```
+
+Normalizer bugs, baseline CLI flag issues, or ground-truth annotation disputes are welcome via GitHub Issues.
 
 ## License
 

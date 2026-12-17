@@ -106,6 +106,41 @@ class TestPqcInventory(unittest.TestCase):
             self.assertIn("깨짐", raw)
             self.assertIn("버팀", raw)
             self.assertIn("모름", raw)
+            self.assertIn("riscon:pqc:quantum_status", raw)
+            self.assertIn("QUANTUM_VULNERABLE", raw)
+
+    def test_v04_multilang_and_hard_negative_resistance(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Clean hard-negative files must produce ZERO findings
+            (root / "clean.py").write_text(
+                '"""Docstring mentions RSA-2048, MD5, SHA-1, ML-KEM-768, and ML-DSA-65."""\n'
+                "# hashlib.md5(b'fake')\n"
+                "def label(): return 'Migrate RSA-2048 to ML-KEM-768 and AES-256-GCM'\n",
+                encoding="utf-8",
+            )
+            (root / "clean.c").write_text(
+                '/* EVP_RSA_gen(2048); EVP_md5(); */\n'
+                'const char *msg(void) { return "Replace RSA and RC4 with ML-KEM-768"; }\n',
+                encoding="utf-8",
+            )
+            # Java JCA + PQC
+            (root / "App.java").write_text(
+                'import java.security.*; import javax.crypto.*;\n'
+                'public class App { void f() throws Exception {\n'
+                '  Cipher.getInstance("AES/ECB/PKCS5Padding");\n'
+                '  KEM.getInstance("ML-KEM");\n'
+                '  Signature.getInstance("ML-DSA");\n'
+                '}}\n',
+                encoding="utf-8",
+            )
+            findings = scan_repository(root)
+            locs = {f.location.split(":")[0] for f in findings}
+            self.assertFalse(any("clean.py" in x or "clean.c" in x for x in locs), f"Unexpected FP on clean file: {locs}")
+            fams = {f.spec.family for f in findings}
+            self.assertEqual(fams, {"AES-ECB", "ML-KEM", "ML-DSA"})
+            statuses = {f.spec.quantum_status for f in findings}
+            self.assertEqual(statuses, {"SYMMETRIC_WEAK", "QUANTUM_SAFE_PQC"})
 
 
 if __name__ == "__main__":

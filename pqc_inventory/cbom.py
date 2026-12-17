@@ -50,6 +50,8 @@ def build_cyclonedx_cbom(
         props = [
             {"name": "riscon:pqc:verdict", "value": f.spec.verdict_ko},
             {"name": "riscon:pqc:verdict_en", "value": f.spec.verdict_en},
+            {"name": "riscon:pqc:algorithm_family", "value": f.spec.family},
+            {"name": "riscon:pqc:quantum_status", "value": f.spec.quantum_status},
             {"name": "riscon:pqc:surface", "value": f.surface},
             {"name": "riscon:pqc:location", "value": f.location},
             {"name": "riscon:pqc:raw_algorithm", "value": f.raw_algorithm},
