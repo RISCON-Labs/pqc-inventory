@@ -4,7 +4,8 @@ Security & safety contract (fail-closed):
 - NEVER reads process memory (/proc/*/mem, vmmap, ptrace, lldb, gcore).
 - NEVER reads process environment (/proc/*/environ) or secret/key files (.env, .key, private PEM).
 - ONLY inspects public OS metadata: listening sockets (lsof/ss), executable paths (ps/readlink),
-  and dynamic library linkage tables (otool -L on macOS, ldd on Linux).
+  and dynamic library linkage tables (otool -L on macOS; static ELF DT_NEEDED via readelf -d
+  or objdump -p on Linux, falling back to ldd only when neither static ELF reader is installed).
 """
 from __future__ import annotations
 
@@ -65,6 +66,19 @@ RUNTIME_LIB_RULES: tuple[tuple[re.Pattern[str], str, AlgoSpec], ...] = (
             128,
             "Confirm OpenSSL >= 3.5 with X25519MLKEM768 / ML-DSA enabled at runtime",
             "OpenSSL 3.x linked; PQC support requires >= 3.5 and active PQ group configuration",
+        ),
+    ),
+    (
+        re.compile(r"lib(?:crypto|ssl)(?:\.4|\.so\.4)", re.I),
+        "OpenSSL-4.x",
+        AlgoSpec(
+            "OpenSSL-4.x-Runtime",
+            "kex",
+            "unknown",
+            0,
+            128,
+            "Confirm X25519MLKEM768 / ML-DSA enabled in active runtime TLS/crypto policy",
+            "OpenSSL 4.x linked; verify active PQ group configuration at runtime",
         ),
     ),
     (
@@ -217,8 +231,36 @@ def parse_otool_libs(stdout: str) -> list[str]:
     return libs
 
 
+def parse_readelf_needed(stdout: str) -> list[str]:
+    """Extract DT_NEEDED shared library SONAMEs statically from `readelf -d <binary>` output."""
+    libs: list[str] = []
+    seen: set[str] = set()
+    for line in stdout.splitlines():
+        m = re.search(r"\(NEEDED\)\s+Shared library:\s*\[([^\]]+)\]", line, re.I)
+        if m:
+            soname = m.group(1).strip()
+            if soname and soname not in seen:
+                seen.add(soname)
+                libs.append(soname)
+    return libs
+
+
+def parse_objdump_needed(stdout: str) -> list[str]:
+    """Extract DT_NEEDED shared library SONAMEs statically from `objdump -p <binary>` output."""
+    libs: list[str] = []
+    seen: set[str] = set()
+    for line in stdout.splitlines():
+        m = re.match(r"^\s*NEEDED\s+(\S+)\s*$", line)
+        if m:
+            soname = m.group(1).strip()
+            if soname and soname not in seen:
+                seen.add(soname)
+                libs.append(soname)
+    return libs
+
+
 def parse_ldd_libs(stdout: str) -> list[str]:
-    """Extract linked shared library paths from Linux `ldd <binary>` output."""
+    """Extract linked shared library paths from Linux `ldd <binary>` fallback output."""
     libs: list[str] = []
     for line in stdout.splitlines():
         stripped = line.strip()
@@ -305,6 +347,21 @@ def _inspect_executable_libs(executable: str, system_name: str) -> list[str]:
             return parse_otool_libs(out)
         except (OSError, subprocess.SubprocessError):
             return []
+    # Linux: prefer static ELF DT_NEEDED inspection (never executes target or ELF interpreter).
+    readelf = shutil.which("readelf")
+    if readelf:
+        try:
+            out = subprocess.check_output([readelf, "-d", executable], text=True, stderr=subprocess.DEVNULL, timeout=5)
+            return parse_readelf_needed(out)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    objdump = shutil.which("objdump")
+    if objdump:
+        try:
+            out = subprocess.check_output([objdump, "-p", executable], text=True, stderr=subprocess.DEVNULL, timeout=5)
+            return parse_objdump_needed(out)
+        except (OSError, subprocess.SubprocessError):
+            pass
     ldd = shutil.which("ldd")
     if not ldd:
         return []

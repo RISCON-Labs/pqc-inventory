@@ -32,4 +32,23 @@ jobs:
         run: |
           python3 -I -m unittest discover -s tests -v
           python3 -I pqc-inventory.py scan --repo . --runtime-scan --runtime-binary "$(command -v openssl)" --out /tmp/cbom.json
-          python3 -I -c 'import json; d=json.load(open("/tmp/cbom.json")); assert d["bomFormat"]=="CycloneDX" and d["specVersion"]=="1.6"'
+          python3 -I - <<'PY'
+          import json
+          d = json.load(open("/tmp/cbom.json"))
+          assert d["bomFormat"] == "CycloneDX" and d["specVersion"] == "1.6"
+          rt = [
+              c for c in d.get("components", [])
+              if any(p["name"] == "riscon:pqc:surface" and p["value"] == "runtime-lib" for p in c.get("properties", []))
+          ]
+          bin_rt = [
+              c for c in rt
+              if any(p["name"] == "riscon:pqc:meta:listen" and p["value"] == "binary" for p in c.get("properties", []))
+              and any(
+                  p["name"] == "riscon:pqc:meta:linked_library"
+                  and ("libcrypto" in p["value"] or "libssl" in p["value"])
+                  for p in c.get("properties", [])
+              )
+          ]
+          assert len(bin_rt) >= 1, f"Expected runtime-lib component from --runtime-binary openssl, got {rt}"
+          print(f"CBOM_OK: {len(d['components'])} total components, {len(rt)} runtime-lib, {len(bin_rt)} from openssl binary")
+          PY
