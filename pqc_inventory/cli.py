@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 from .cbom import build_cyclonedx_cbom
+from .composition import DEFAULT_GROUPS, GROUPS, add_parts
 from .runtime_scan import scan_runtime_processes
 from .scanners import CryptoFinding, scan_live_domains, scan_repository, scan_ssh_pubkey_file
 from .targets import load_target_config
@@ -25,10 +26,14 @@ def main(argv: list[str] | None = None) -> int:
     p_scan.add_argument("--include-ssh-pub", action="store_true", help="Scan ~/.ssh/*.pub public keys (never opens private keys)")
     p_scan.add_argument("--runtime-scan", action="store_true", help="Read-only scan of listening TCP processes' linked crypto libraries (zero memory/key reads)")
     p_scan.add_argument("--runtime-binary", action="append", default=[], help="Additional binary path to inspect linked crypto libraries read-only (repeatable)")
+    p_scan.add_argument("--parts", default=",".join(DEFAULT_GROUPS), help="Algorithms inside another algorithm to list as separate components: any of hybrid,named,implied, or none (default: %(default)s)")
     p_scan.add_argument("--target-name", default="pqc-inventory-scan")
     p_scan.add_argument("--out", required=True, help="Output CycloneDX 1.6 JSON path")
 
     args = parser.parse_args(argv)
+    groups = [g for g in args.parts.split(",") if g and g != "none"]
+    if not set(groups) <= set(GROUPS):
+        parser.error(f"--parts takes {','.join(GROUPS)} or none")
 
     repos = [Path(r) for r in args.repo]
     domains = list(args.domain)
@@ -74,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         runtime_findings_count = len(rt)
         findings.extend(rt)
 
+    findings = add_parts(findings, groups)
     cbom = build_cyclonedx_cbom(findings, target_name=target_name)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
         "domains_probed": len(domains),
         "zones_probed": len(zones),
         "runtime_findings": runtime_findings_count,
-        "total_findings": len(findings),
+        "total_findings": int(props["riscon:pqc:total_findings"]),
+        "parts": int(props["riscon:pqc:count_parts"]),
         "깨짐": int(props["riscon:pqc:count_깨짐"]),
         "버팀": int(props["riscon:pqc:count_버팀"]),
         "모름": int(props["riscon:pqc:count_모름"]),

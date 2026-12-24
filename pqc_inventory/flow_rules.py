@@ -22,13 +22,13 @@ import re
 import tokenize
 
 from .lang_scanners import (
-    _GO_SSH_ALGO_MAP,
     CryptoFinding,
     _emit,
     _parse_jca_transform,
     _parse_jwe_or_jws_alg,
     expand_tls_cipher_suite,
     expand_tls_group,
+    ssh_tokens,
     strip_comments_and_mask_strings,
 )
 from .library_rules import HPKE_IDS, expand_tink_template
@@ -76,7 +76,7 @@ ACCEPTS: dict[str, Callable[[str], list[str]]] = {
     "digest": _by(_DIGEST), "cipher": _by(_CIPHER), "key": _by(_KEY), "kdf": _by(_KDF_MAC),
     "jose": lambda s: [t for _, t in _parse_jwe_or_jws_alg(s)] if _JOSE.fullmatch(s) else [],
     "groups": _groups, "suite": _suites,
-    "ssh": lambda s: list(_GO_SSH_ALGO_MAP.get(s, ())),
+    "ssh": ssh_tokens,
     "tink": lambda s: expand_tink_template(s) if re.fullmatch(r"[A-Z][A-Z0-9_]{5,}", s) else [],
     "hpke-KEM": _hpke("KEM"), "hpke-KDF": _hpke("KDF"), "hpke-AEAD": _hpke("AEAD"),
 }
@@ -302,6 +302,10 @@ def _bound_to(v: View, n: str) -> Iterator[tuple[int, int]]:
     e = re.escape(n)
     for m in re.finditer(rf"(?<![\w$]){e}\b(?:\s*:\s*[^=,;(){{}}\n]{{1,60}}?)?(?:\s*\[\s*\])?\s*(?::=|=)(?![=>~])", v.nostr):
         yield v.rhs(m.end())
+    if v.lang == "go":  # id, err := strconv.ParseUint(v, 0, 16)
+        for m in re.finditer(rf"(?<![\w.,]){e}\s*,\s*(?:err|ok|_)\s*:?=(?!=)", v.nostr):
+            call = re.match(r"\s*strconv\.Parse\w+\s*\(", v.nostr[m.end():])  # the base and bit size are not names
+            yield v.args(m.end() + call.end() - 1)[0] if call else v.rhs(m.end())
     if v.lang in ("python", "js", "go"):
         for m in re.finditer(rf"(?<![\w$?]){e}\s*:(?![:=])\s*(?=\S)", v.nostr):
             yield v.rhs(m.end())

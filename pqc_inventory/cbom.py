@@ -19,18 +19,24 @@ def build_cyclonedx_cbom(
     counts_ko = {"깨짐": 0, "버팀": 0, "모름": 0, "해당없음": 0}
     counts_en = {"broken": 0, "survives": 0, "unknown": 0, "not_applicable": 0}
     by_surface: dict[str, int] = {}
+    parts = 0
 
     components: list[dict] = []
     dep_refs: list[str] = []
+    refs_at: dict[tuple[str, str], list[str]] = {}  # (location, algorithm) -> components
 
     for idx, f in enumerate(findings, 1):
-        counts_ko[f.spec.verdict_ko] += 1
-        counts_en[f.spec.verdict_en] += 1
-        by_surface[f.surface] = by_surface.get(f.surface, 0) + 1
+        if "part_only" in f.metadata:  # already counted as the algorithm it belongs to
+            parts += 1
+        else:
+            counts_ko[f.spec.verdict_ko] += 1
+            counts_en[f.spec.verdict_en] += 1
+            by_surface[f.surface] = by_surface.get(f.surface, 0) + 1
 
         digest_id = hashlib.sha256(f"{idx}:{f.surface}:{f.location}:{f.spec.canonical}".encode("utf-8")).hexdigest()[:16]
         bom_ref = f"cbom-{idx:05d}-{digest_id}"
         dep_refs.append(bom_ref)
+        refs_at.setdefault((f.location, f.spec.canonical), []).append(bom_ref)
 
         asset_type = SURFACE_TO_ASSET_TYPE.get(f.surface) or ("certificate" if f.surface in ("cert", "tls-cert") else (
             "protocol" if f.surface in ("tls-kex", "tls-cipher") else (
@@ -83,6 +89,14 @@ def build_cyclonedx_cbom(
             "properties": props,
         })
 
+    # An algorithm depends on the algorithms it is built from (see composition.py)
+    depends: dict[str, list[str]] = {}
+    for f, ref in zip(findings, dep_refs):
+        for outer in filter(None, f.metadata.get("part_of", "").split(",")):
+            for outer_ref in refs_at.get((f.location, outer), []):
+                if outer_ref != ref and ref not in depends.setdefault(outer_ref, []):
+                    depends[outer_ref].append(ref)
+
     serial = (
         f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_OID, deterministic_seed)}"
         if deterministic_seed
@@ -115,7 +129,8 @@ def build_cyclonedx_cbom(
             "properties": [
                 {"name": "riscon:pqc:premise", "value": "RSA-2048 broken due to quantum Shor cause; replace all classical public-key, keep symmetric/hash"},
                 {"name": "riscon:pqc:standards_verified", "value": "FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA), SP 800-208 (LMS/XMSS), RFC 10024 (X25519MLKEM768)"},
-                {"name": "riscon:pqc:total_findings", "value": str(len(findings))},
+                {"name": "riscon:pqc:total_findings", "value": str(len(findings) - parts)},
+                {"name": "riscon:pqc:count_parts", "value": str(parts)},
                 {"name": "riscon:pqc:count_깨짐", "value": str(counts_ko["깨짐"])},
                 {"name": "riscon:pqc:count_버팀", "value": str(counts_ko["버팀"])},
                 {"name": "riscon:pqc:count_모름", "value": str(counts_ko["모름"])},
@@ -128,6 +143,7 @@ def build_cyclonedx_cbom(
             {
                 "ref": f"root-{target_name}",
                 "dependsOn": dep_refs,
-            }
+            },
+            *({"ref": ref, "dependsOn": parts} for ref, parts in depends.items() if parts),
         ],
     }

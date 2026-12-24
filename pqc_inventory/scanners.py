@@ -1,4 +1,4 @@
-"""Multi-surface cryptographic scanners v0.7.1.
+"""Multi-surface cryptographic scanners v0.7.2.
 
 Covers:
   - Pure-Python ASN.1 DER OID parser for multi-PEM X.509 chains, CSRs, DH params, & SPKI public keys (classic + RSASSA-PSS hash + FIPS 203/204/205 + RFC 8708/8391 LMS/XMSS)
@@ -1359,7 +1359,7 @@ def _scan_shell_script(src: str, rel: str) -> list[CryptoFinding]:
                             continue
                         _emit(findings, seen, rel, lineno, "ssh-key", t, f"ssh -o {dname}={t}")
                         if dname == "macs" and re.search(r"sha2-(?:256|512)", t, re.I):
-                            _emit(findings, seen, rel, lineno, "ssh-key", "SHA-256", f"ssh -o MAC hash {t}")
+                            _emit(findings, seen, rel, lineno, "ssh-key", "SHA-512" if "512" in t else "SHA-256", f"ssh -o MAC hash {t}")
                 for m in re.finditer(r"""(?:^|\s)-c\s+['"]?([A-Za-z0-9@._,-]+)['"]?""", cmdline):
                     for tok in m.group(1).split(","):
                         _emit(findings, seen, rel, lineno, "ssh-key", tok.strip(), f"ssh -c {tok}")
@@ -1368,7 +1368,7 @@ def _scan_shell_script(src: str, rel: str) -> list[CryptoFinding]:
                         t = tok.strip()
                         _emit(findings, seen, rel, lineno, "ssh-key", t, f"ssh -m {t}")
                         if re.search(r"sha2-(?:256|512)", t, re.I):
-                            _emit(findings, seen, rel, lineno, "ssh-key", "SHA-256", f"ssh -m MAC hash {t}")
+                            _emit(findings, seen, rel, lineno, "ssh-key", "SHA-512" if "512" in t else "SHA-256", f"ssh -m MAC hash {t}")
 
             elif cmd == "openssl":
                 sub_parts = cmdline.split()
@@ -1685,7 +1685,7 @@ def _scan_config_or_shell(src: str, rel: str, fname_lower: str) -> list[CryptoFi
                         continue
                     _emit(findings, seen, rel, lineno, "ssh-key", t, f"OpenSSH {directive}: {t}")
                     if directive == "macs" and re.search(r"sha2-(?:256|512)", t, re.I):
-                        _emit(findings, seen, rel, lineno, "ssh-key", "SHA-256", f"OpenSSH MAC hash {t}")
+                        _emit(findings, seen, rel, lineno, "ssh-key", "SHA-512" if "512" in t else "SHA-256", f"OpenSSH MAC hash {t}")
                 continue
 
         # DKIM & DNSSEC records

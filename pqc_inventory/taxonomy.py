@@ -1,4 +1,4 @@
-"""NIST PQC & Classical Cryptographic Taxonomy (v0.7.1).
+"""NIST PQC & Classical Cryptographic Taxonomy (v0.7.2).
 
 Standards verified against primary sources (2026-12-04):
   - NIST FIPS 203: ML-KEM (https://csrc.nist.gov/pubs/fips/203/final)

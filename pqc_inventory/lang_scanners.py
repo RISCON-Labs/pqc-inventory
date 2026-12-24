@@ -1,4 +1,4 @@
-"""Multi-ecosystem language scanners for pqc-inventory v0.7.1.
+"""Multi-ecosystem language scanners for pqc-inventory v0.7.2.
 
 Covers:
   - Rust: RustCrypto crates, ring, aws_lc_rs, jsonwebtoken, rustls, oqs, sodiumoxide,
@@ -403,6 +403,20 @@ def _emit(
     if k not in seen:
         seen.add(k)
         findings.append(CryptoFinding(surface, raw_alg, spec, f"{rel}:{lineno}", ev, metadata=dict(meta or {})))
+    elif surface == "ssh-key":  # one line may list several names of one algorithm: diffie-hellman-group14-sha256,...group16-sha512
+        first = next((f for f in reversed(findings) if f.spec.canonical == spec.canonical and f.location == f"{rel}:{lineno}"), None)
+        if first and raw_alg != first.raw_algorithm:
+            names = first.metadata.get("also_named", "").split(",") if "also_named" in first.metadata else []
+            if raw_alg not in names:
+                first.metadata["also_named"] = ",".join([*names, raw_alg])
+
+
+def ssh_tokens(name: str) -> list[str]:
+    """Algorithms behind an SSH name, keeping the name itself where it resolves to the same algorithm."""
+    toks = _GO_SSH_ALGO_MAP.get(name, ())
+    if len(toks) == 1 and resolve_algo(name, surface="ssh-key").canonical == resolve_algo(toks[0], surface="ssh-key").canonical:
+        return [name]
+    return list(toks)
 
 
 def sized(tok: str, text: str) -> str:
@@ -2241,7 +2255,7 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
                     for tok, ev, meta in go_tink_hits(sym):
                         _emit(findings, seen, rel, lineno, "repo", tok, ev, meta)
                 elif imp_path == "golang.org/x/crypto/ssh" and sym in GO_SSH_CONSTS:
-                    for tok in _GO_SSH_ALGO_MAP[GO_SSH_CONSTS[sym]]:
+                    for tok in ssh_tokens(GO_SSH_CONSTS[sym]):
                         _emit(findings, seen, rel, lineno, "ssh-key", tok, f"Go x/crypto/ssh.{sym}")
                 elif imp_path == "golang.org/x/crypto/ssh" and sym in ("FingerprintLegacyMD5", "FingerprintSHA256"):
                     _emit(findings, seen, rel, lineno, "repo", sym[-3:] if sym.endswith("MD5") else "SHA-256", f"Go x/crypto/ssh.{sym}")
@@ -2410,7 +2424,7 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
             # Match exact IANA/OpenSSH algorithm identifiers inside string literals
             for sm in re.finditer(r'"([a-z0-9@._-]+)"|`([a-z0-9@._-]+)`', cline):
                 lit = (sm.group(1) or sm.group(2) or "").strip()
-                mapped = _GO_SSH_ALGO_MAP.get(lit)
+                mapped = ssh_tokens(lit)
                 if mapped:
                     for tok in mapped:
                         _emit(findings, seen, rel, lineno, "ssh-key", tok, f"Go x/crypto/ssh {lit}")
