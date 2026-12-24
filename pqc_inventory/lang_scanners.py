@@ -1,4 +1,4 @@
-"""Multi-ecosystem language scanners for pqc-inventory v0.6.0.
+"""Multi-ecosystem language scanners for pqc-inventory v0.7.0.
 
 Covers:
   - Rust: RustCrypto crates, ring, aws_lc_rs, jsonwebtoken, rustls, oqs, sodiumoxide,
@@ -27,6 +27,21 @@ from dataclasses import dataclass, field
 import re
 from typing import Callable
 
+from .library_rules import (
+    GO_SSH_CONSTS,
+    PsaContext,
+    boringssl_hits,
+    expand_tink_template,
+    go_hpke_hits,
+    go_tink_hits,
+    java_tink_hits,
+    jjwt_hits,
+    liboqs_hits,
+    mbedtls_tls_suites,
+    psa_hits,
+    spring_hits,
+    tls_group_hits,
+)
 from .taxonomy import AlgoSpec, resolve_algo
 
 
@@ -575,7 +590,7 @@ _C_EVP_MAP: dict[str, str] = {
     "sha3_224": "SHA3-224", "sha3_256": "SHA3-256", "sha3_384": "SHA3-384", "sha3_512": "SHA3-512",
     "shake128": "SHAKE128", "shake256": "SHAKE256",
     "blake2b512": "BLAKE2B", "blake2s256": "BLAKE2S",
-    "sha1": "SHA-1", "md5": "MD5", "md4": "MD5",
+    "sha1": "SHA-1", "md5": "MD5", "md4": "MD4",
 }
 
 
@@ -597,6 +612,8 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
     inc_cryptopp = bool(re.search(r'#\s*include\s*[<"](?:cryptopp|crypto\+\+)/', code_joined))
     using_botan = inc_botan and bool(re.search(r"\busing\s+(?:namespace\s+Botan|Botan::)", nostr_joined))
     using_cryptopp = inc_cryptopp and bool(re.search(r"\busing\s+(?:namespace\s+CryptoPP|CryptoPP::)", nostr_joined))
+
+    psa_ctx = PsaContext(nostr_joined)
 
     # Collect intra-file C string constant bindings (e.g., const char *alg = "ML-KEM-768";)
     c_str_consts: dict[str, str] = {}
@@ -650,13 +667,10 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
         for g in re.split(r"[:,\s/]+", m.group(1)):
             if not g or g.startswith(("!", "-")):
                 continue
-            u = g.strip().lstrip("+*?").upper()
-            if u in ("P-256", "P-384", "P-521", "PRIME256V1", "SECP256R1", "SECP384R1"):
-                _emit(findings, seen, rel, lineno, "repo", u, f"OpenSSL TLS group {g}")
-            else:
-                grp = expand_tls_group(g)
-                if grp:
-                    _emit(findings, seen, rel, lineno, "repo", grp, f"OpenSSL TLS group {g}")
+            # A TLS group is a key-exchange choice, so P-256 here is ECDHE, not ECDSA
+            grp = expand_tls_group(g)
+            if grp:
+                _emit(findings, seen, rel, lineno, "repo", grp, f"OpenSSL TLS group {g}")
     for m in re.finditer(r'SSL(?:_CTX)?_set_cipher(?:_list|suites)\s*\([^;]{0,120}?,\s*"([^"]+)"\s*\)', code_joined, re.S):
         if not _outside_str(nostr_joined, m.start()):
             continue
@@ -720,7 +734,8 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
         for m in re.finditer(r'\bEVP_EC_gen\s*\(\s*"([A-Za-z0-9_-]+)"\s*\)', cline):
             if _outside_str(nline, m.start()):
                 _emit(findings, seen, rel, lineno, "repo", m.group(1), f"OpenSSL EVP_EC_gen({m.group(1)})")
-        for m in re.finditer(r"\bEVP_([a-z0-9_]+)\s*\(", nline):
+        # "const EVP_MD *EVP_sha256(void);" is a declaration, not a use
+        for m in re.finditer(r"\bEVP_([a-z0-9_]+)\s*\((?!\s*void\s*\))", nline):
             tok = _C_EVP_MAP.get(m.group(1))
             if tok:
                 _emit(findings, seen, rel, lineno, "repo", tok, f"OpenSSL EVP_{m.group(1)}()")
@@ -836,14 +851,16 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
         if re.search(r"\bmbedtls_(?:hkdf|pkcs5_pbkdf2_hmac)", nline):
             _emit(findings, seen, rel, lineno, "repo", "PBKDF2" if "pbkdf2" in nline else "HKDF", "mbedTLS KDF")
         if inc_mbedtls:
-            for m in re.finditer(r"\bPSA_ALG_(SHA_224|SHA_256|SHA_384|SHA_512|SHA3_224|SHA3_256|SHA3_384|SHA3_512|SHA_1|MD5|HMAC|HKDF|PBKDF2\w*|ECDSA\w*|ECDH|RSA_\w+|GCM|CBC\w*|CTR|ECB\w*|CHACHA20_POLY1305)\b", nline):
-                pa = m.group(1)
-                if pa.startswith("ECB"):
-                    _emit(findings, seen, rel, lineno, "repo", "AES-ECB", f"PSA {m.group(0)}")
-                elif pa in ("GCM", "CTR") or pa.startswith("CBC"):
-                    _emit(findings, seen, rel, lineno, "repo", "AES-256-GCM", f"PSA {m.group(0)}")
-                else:
-                    _emit(findings, seen, rel, lineno, "repo", pa.replace("_", "-"), f"PSA {m.group(0)}")
+            for tok, ev, meta in psa_hits(nline, psa_ctx):
+                _emit(findings, seen, rel, lineno, "repo", tok, ev, meta)
+        for suite, ev in mbedtls_tls_suites(nline):
+            for tok in expand_tls_cipher_suite(suite):
+                _emit(findings, seen, rel, lineno, "repo", tok, ev)
+
+        # --- BoringSSL / AWS-LC, TLS named-group constants, remaining liboqs schemes ---
+        for hits in (boringssl_hits(nline, inc_openssl), tls_group_hits(nline), liboqs_hits(nline)):
+            for tok, ev, meta in hits:
+                _emit(findings, seen, rel, lineno, "repo", tok, ev, meta)
 
         # --- wolfSSL / wolfCrypt (wc_*) ---
         if re.search(r"\bwc_(?:InitRsaKey|MakeRsaKey|Rsa[A-Z]\w*)\b", nline):
@@ -937,7 +954,7 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
             _emit(findings, seen, rel, lineno, "repo", "ED25519", "libsodium Ed25519")
         if re.search(r"\bcrypto_scalarmult(?:_curve25519)?(?:_\w+)?\b|\bcrypto_kx_\w+|\bcrypto_box_(?:curve25519xsalsa20poly1305_\w+|keypair|seed_keypair|easy|open_easy|seal|seal_open|detached|open_detached|beforenm)\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "X25519", "libsodium X25519")
-        if re.search(r"\bcrypto_aead_(?:x)?chacha20poly1305(?:_\w+)?\b|\bcrypto_stream_(?:x)?chacha20(?:_\w+)?\b", nline):
+        if re.search(r"\bcrypto_aead_(?:x)?chacha20poly1305(?:_\w+)?\b|\bcrypto_stream_(?:x)?chacha20(?:_\w+)?\b|\bcrypto_secretstream_xchacha20poly1305_(?:keygen|init_push|push|init_pull|pull|rekey)\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "CHACHA20-POLY1305", "libsodium ChaCha20-Poly1305")
         if re.search(r"\bcrypto_aead_aes256gcm(?:_\w+)?\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "AES-256-GCM", "libsodium AES-256-GCM")
@@ -1706,33 +1723,6 @@ def _parse_jca_transform(alg_str: str, api_cls: str = "") -> list[tuple[str, dic
     return out
 
 
-def _expand_tink_template(name: str) -> list[str]:
-    u = name.upper()
-    out: list[str] = []
-    if "ED25519" in u:
-        out.append("ED25519")
-    if "ECDSA" in u or "ES256" in u or "ES384" in u or "ES512" in u:
-        out.append("ECDSA")
-    if "RSA" in u or "RS256" in u or "RS384" in u or "RS512" in u or "PS256" in u or "PS384" in u or "PS512" in u:
-        out.append("RSA")
-    if "X25519" in u:
-        out.append("X25519")
-    if "ECIES" in u or ("DHKEM" in u and any(c in u for c in ("P256", "P384", "P521"))):
-        out.append("ECDH")
-    if "CHACHA20" in u:
-        out.append("CHACHA20-POLY1305")
-    if "AES" in u:
-        out.append("AES-256-GCM")
-    if "HMAC" in u or "HS256" in u or "HS384" in u or "HS512" in u:
-        out.append("HMAC")
-    if "HKDF" in u:
-        out.append("HKDF")
-    if "SHA256" in u or "SHA384" in u or "SHA512" in u:
-        if not any(j in u for j in ("JWT_RS", "JWT_PS", "JWT_ES", "JWT_HS")):
-            out.append("SHA-256")
-    return out
-
-
 def scan_java(src: str, rel: str) -> list[CryptoFinding]:
     code_lines, nostr_lines = strip_comments_and_mask_strings(src, "java")
     findings: list[CryptoFinding] = []
@@ -1746,6 +1736,8 @@ def scan_java(src: str, rel: str) -> list[CryptoFinding]:
     has_tink = bool(re.search(r"^\s*(?:import|package)\s+com\.google\.crypto\.tink(?:\.|;)", nostr_joined, re.M)) or "com.google.crypto.tink." in nostr_joined
     has_auth0 = bool(re.search(r"^\s*(?:import|package)\s+com\.auth0\.jwt(?:\.|;)", nostr_joined, re.M)) or "com.auth0.jwt." in nostr_joined
     has_jjwt = bool(re.search(r"^\s*(?:import|package)\s+io\.jsonwebtoken(?:\.|;)", nostr_joined, re.M)) or "io.jsonwebtoken." in nostr_joined
+
+    has_spring = bool(re.search(r"^\s*(?:import(?:\s+static)?|package)\s+org\.springframework\.security\.", nostr_joined, re.M)) or "org.springframework.security." in nostr_joined
 
     # Collect intra-file string constant bindings (e.g., private static final String ALG = "AES/GCM/NoPadding";)
     const_str_map: dict[str, str] = {}
@@ -1915,15 +1907,17 @@ def scan_java(src: str, rel: str) -> list[CryptoFinding]:
             ]:
                 if re.search(pat, bline):
                     _emit(findings, seen, rel, lineno, "repo", tok, f"Tink {tok}")
+            for tok, ev, meta in java_tink_hits(bline):
+                _emit(findings, seen, rel, lineno, "repo", tok, ev, meta)
             for m in re.finditer(r'\bKeyTemplates\.get\s*\(\s*"([^"]+)"\s*\)', cline):
                 if _outside_str(bline, m.start()):
-                    for tok in _expand_tink_template(m.group(1)):
+                    for tok in expand_tink_template(m.group(1)):
                         _emit(findings, seen, rel, lineno, "repo", tok, f"Tink KeyTemplates.get({m.group(1)})")
             for m in re.finditer(
                 r"\b(?:SignatureKeyTemplates|AeadKeyTemplates|MacKeyTemplates|HybridKeyTemplates|JwtSignatureParameters|Predefined(?:Aead|Signature|Mac|Hybrid)Parameters)\.([A-Z0-9_]+)\b",
                 bline,
             ):
-                for tok in _expand_tink_template(m.group(1)):
+                for tok in expand_tink_template(m.group(1)):
                     _emit(findings, seen, rel, lineno, "repo", tok, f"Tink {m.group(0)}")
 
         # --- Auth0 java-jwt & JJWT ---
@@ -1947,9 +1941,12 @@ def scan_java(src: str, rel: str) -> list[CryptoFinding]:
                 a = m.group(1)
                 _emit(findings, seen, rel, lineno, "jwt", "JWT-NONE" if a == "NONE" else a, f"JJWT {m.group(0)}")
 
+            for tok, ev, meta in jjwt_hits(bline):
+                _emit(findings, seen, rel, lineno, "jwt", tok, ev, meta)
+
         # --- Spring Security / Apache Commons Codec ---
-        if re.search(r"\b(?:BCrypt|Argon2|SCrypt|Pbkdf2)PasswordEncoder\b", bline):
-            _emit(findings, seen, rel, lineno, "repo", "BCRYPT", "Spring PasswordEncoder")
+        for tok, ev, meta in spring_hits(bline, has_spring):
+            _emit(findings, seen, rel, lineno, "repo", tok, ev, meta)
         for m in re.finditer(r"\bDigestUtils\.(md5|sha1|sha256|sha384|sha512|sha3_256|sha3_384|sha3_512)\w*\s*\(", bline):
             _emit(findings, seen, rel, lineno, "repo", m.group(1), f"Commons Codec DigestUtils.{m.group(1)}")
 
@@ -2046,6 +2043,10 @@ _GO_SSH_ALGO_MAP: dict[str, tuple[str, ...]] = {
 }
 
 
+# tls.Config.CurvePreferences lists key-exchange groups: tls.CurveP256 selects ECDHE, it does not sign
+_GO_TLS_CURVES: dict[str, str] = {"CurveP256": "ECDHE-P256", "CurveP384": "ECDHE-P384", "CurveP521": "ECDH", "X25519": "X25519"}
+
+
 def scan_go(src: str, rel: str) -> list[CryptoFinding]:
     code_lines, nostr_lines = strip_comments_and_mask_strings(src, "go")
     findings: list[CryptoFinding] = []
@@ -2099,7 +2100,18 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
                 continue
             for m in ap.finditer(nline):
                 sym = m.group(1)
-                if imp_path == "crypto/des":
+                if imp_path == "crypto/hpke":
+                    for tok, ev, meta in go_hpke_hits(sym, nline[m.end():]):
+                        _emit(findings, seen, rel, lineno, "repo", tok, ev, meta)
+                elif "tink-go" in imp_path or "google/tink/go" in imp_path:
+                    for tok, ev, meta in go_tink_hits(sym):
+                        _emit(findings, seen, rel, lineno, "repo", tok, ev, meta)
+                elif imp_path == "golang.org/x/crypto/ssh" and sym in GO_SSH_CONSTS:
+                    for tok in _GO_SSH_ALGO_MAP[GO_SSH_CONSTS[sym]]:
+                        _emit(findings, seen, rel, lineno, "ssh-key", tok, f"Go x/crypto/ssh.{sym}")
+                elif imp_path == "golang.org/x/crypto/ssh" and sym in ("FingerprintLegacyMD5", "FingerprintSHA256"):
+                    _emit(findings, seen, rel, lineno, "repo", sym[-3:] if sym.endswith("MD5") else "SHA-256", f"Go x/crypto/ssh.{sym}")
+                elif imp_path == "crypto/des":
                     if sym == "NewTripleDESCipher":
                         _emit(findings, seen, rel, lineno, "repo", "3DES", f"Go {imp_path}.{sym}")
                     elif sym == "NewCipher":
@@ -2129,7 +2141,7 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
                 elif imp_path == "golang.org/x/crypto/blowfish":
                     _emit(findings, seen, rel, lineno, "repo", "BLOWFISH", f"Go {imp_path}.{sym}")
                 elif imp_path == "golang.org/x/crypto/md4":
-                    _emit(findings, seen, rel, lineno, "repo", "MD5", f"Go {imp_path}.{sym}")
+                    _emit(findings, seen, rel, lineno, "repo", "MD4", f"Go {imp_path}.{sym}")
                 elif imp_path in ("golang.org/x/crypto/blake2b", "golang.org/x/crypto/blake2s") or "blake3" in imp_path:
                     _emit(findings, seen, rel, lineno, "repo", "BLAKE3" if "blake3" in imp_path else "BLAKE2B", f"Go {imp_path}.{sym}")
                 elif imp_path in ("golang.org/x/crypto/chacha20poly1305", "golang.org/x/crypto/chacha20"):
@@ -2156,8 +2168,8 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
                 elif imp_path == "crypto/tls":
                     if sym in ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024"):
                         _emit(findings, seen, rel, lineno, "repo", sym, f"Go {imp_path}.{sym}")
-                    elif sym in ("CurveP256", "CurveP384", "CurveP521", "X25519"):
-                        _emit(findings, seen, rel, lineno, "repo", sym, f"Go {imp_path}.{sym}")
+                    elif sym in _GO_TLS_CURVES:
+                        _emit(findings, seen, rel, lineno, "repo", _GO_TLS_CURVES[sym], f"Go {imp_path}.{sym}")
                     elif sym.startswith("TLS_"):
                         for tok in expand_tls_cipher_suite(sym):
                             _emit(findings, seen, rel, lineno, "repo", tok, f"Go {imp_path}.{sym}")
@@ -2315,7 +2327,7 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
         if re.search(r"\bx25519\.Key\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "X25519", "Go circl x25519")
         for m in re.finditer(r"\btls\.(CurveP256|CurveP384|CurveP521|X25519)\b", nline):
-            _emit(findings, seen, rel, lineno, "repo", m.group(1), "Go crypto/tls CurveID")
+            _emit(findings, seen, rel, lineno, "repo", _GO_TLS_CURVES[m.group(1)], "Go crypto/tls CurveID")
         for m in re.finditer(r"\btls\.(TLS_[A-Z0-9_]+)\b", nline):
             for tok in expand_tls_cipher_suite(m.group(1)):
                 _emit(findings, seen, rel, lineno, "repo", tok, f"Go tls.{m.group(1)}")

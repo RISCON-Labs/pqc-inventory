@@ -1,4 +1,4 @@
-"""NIST PQC & Classical Cryptographic Taxonomy (v0.6.0).
+"""NIST PQC & Classical Cryptographic Taxonomy (v0.7.0).
 
 Standards verified against primary sources (2026-12-04):
   - NIST FIPS 203: ML-KEM (https://csrc.nist.gov/pubs/fips/203/final)
@@ -33,6 +33,9 @@ FAMILY_TO_QUANTUM_STATUS: dict[str, str] = {
     "ML-DSA": "QUANTUM_SAFE_PQC",
     "SLH-DSA": "QUANTUM_SAFE_PQC",
     "STATEFUL-HBS": "QUANTUM_SAFE_PQC",
+    "FN-DSA": "QUANTUM_SAFE_PQC",
+    "HQC": "QUANTUM_SAFE_PQC",
+    "PQC-OTHER": "QUANTUM_SAFE_PQC",
     "PQC-HYBRID-KEX": "QUANTUM_SAFE_PQC",
     "DES": "SYMMETRIC_WEAK",
     "3DES": "SYMMETRIC_WEAK",
@@ -45,6 +48,7 @@ FAMILY_TO_QUANTUM_STATUS: dict[str, str] = {
     "CHACHA20-POLY1305": "SYMMETRIC_STRONG",
     "HMAC": "SYMMETRIC_STRONG",
     "KDF": "SYMMETRIC_STRONG",
+    "MD4": "HASH_WEAK",
     "MD5": "HASH_WEAK",
     "SHA-1": "HASH_WEAK",
     "SHA-2": "HASH_STRONG",
@@ -111,6 +115,21 @@ ALGO_CATALOG: dict[str, AlgoSpec] = {
     "HSS": AlgoSpec("HSS", "signature", "survives", 5, 256, "SP 800-208 HSS", "Hierarchical stateful hash-based signature (SP 800-208)", "", "STATEFUL-HBS"),
     "XMSS": AlgoSpec("XMSS", "signature", "survives", 5, 256, "SP 800-208 XMSS", "Stateful hash-based signature (SP 800-208)", "", "STATEFUL-HBS"),
     "XMSSMT": AlgoSpec("XMSS^MT", "signature", "survives", 5, 256, "SP 800-208 XMSS^MT", "Multi-tree stateful hash-based signature (SP 800-208)", "", "STATEFUL-HBS"),
+
+    # --- Other post-quantum schemes shipped by liboqs and friends ---
+    "FN-DSA-512": AlgoSpec("FN-DSA-512", "signature", "survives", 1, 128, "FIPS 204 ML-DSA (final standard)", "NTRU-lattice signature Falcon-512, selected by NIST as FN-DSA", "", "FN-DSA"),
+    "FN-DSA-1024": AlgoSpec("FN-DSA-1024", "signature", "survives", 5, 256, "FIPS 204 ML-DSA (final standard)", "NTRU-lattice signature Falcon-1024, selected by NIST as FN-DSA", "", "FN-DSA"),
+    "FN-DSA": AlgoSpec("FN-DSA", "signature", "survives", 1, 128, "FIPS 204 ML-DSA (final standard)", "NTRU-lattice signature family (Falcon), selected by NIST as FN-DSA", "", "FN-DSA"),
+    "HQC": AlgoSpec("HQC", "kem", "survives", 1, 128, "FIPS 203 ML-KEM", "Code-based KEM selected by NIST in 2025", "", "HQC"),
+    "FRODOKEM": AlgoSpec("FrodoKEM", "kem", "survives", 1, 128, "FIPS 203 ML-KEM", "Plain-LWE KEM, not a NIST standard", "", "PQC-OTHER"),
+    "CLASSIC-MCELIECE": AlgoSpec("Classic-McEliece", "kem", "survives", 1, 128, "FIPS 203 ML-KEM", "Code-based KEM, not a NIST standard", "", "PQC-OTHER"),
+    "BIKE": AlgoSpec("BIKE", "kem", "unknown", 0, 0, "FIPS 203 ML-KEM", "Code-based KEM, not selected by NIST", "", "PQC-OTHER"),
+    "SNTRUP761": AlgoSpec("sntrup761", "kem", "survives", 1, 128, "FIPS 203 ML-KEM", "Streamlined NTRU Prime KEM, not a NIST standard", "", "PQC-OTHER"),
+    "NTRU": AlgoSpec("NTRU", "kem", "survives", 1, 128, "FIPS 203 ML-KEM", "NTRU-lattice KEM, not a NIST standard", "", "PQC-OTHER"),
+    "MAYO": AlgoSpec("MAYO", "signature", "unknown", 0, 0, "FIPS 204 ML-DSA", "Multivariate signature under NIST evaluation", "", "PQC-OTHER"),
+    "CROSS": AlgoSpec("CROSS", "signature", "unknown", 0, 0, "FIPS 204 ML-DSA", "Code-based signature under NIST evaluation", "", "PQC-OTHER"),
+    "UOV": AlgoSpec("UOV", "signature", "unknown", 0, 0, "FIPS 204 ML-DSA", "Multivariate signature under NIST evaluation", "", "PQC-OTHER"),
+    "SNOVA": AlgoSpec("SNOVA", "signature", "unknown", 0, 0, "FIPS 204 ML-DSA", "Multivariate signature under NIST evaluation", "", "PQC-OTHER"),
 
     # --- Classical Public-Key Primitives (QUANTUM_VULNERABLE) ---
     "RSA": AlgoSpec("RSA", "pke", "broken", 0, 112, "FIPS 203 ML-KEM / FIPS 204 ML-DSA", "Integer factorization broken by Shor's algorithm", "1.2.840.113549.1.1.1", "RSA"),
@@ -199,6 +218,8 @@ ALGO_CATALOG: dict[str, AlgoSpec] = {
     # --- Classically Broken Hash (HASH_WEAK) ---
     "SHA-1": AlgoSpec("SHA-1", "hash", "broken", 0, 63, "SHA-256 or SHA3-256", "Collision-broken classically (SHAttered) and weak under quantum search", "1.3.14.3.2.26", "SHA-1"),
     "MD5": AlgoSpec("MD5", "hash", "broken", 0, 18, "SHA-256 or SHA3-256", "Collision-broken classically", "1.2.840.113549.2.5", "MD5"),
+
+    "MD4": AlgoSpec("MD4", "hash", "broken", 0, 0, "SHA-256 or SHA3-256", "Collision-broken classically", "1.2.840.113549.2.4", "MD4"),
 
     # --- Unknown / Unresolved Dynamic ---
     "DYNAMIC-ALGO": AlgoSpec("Dynamic-Crypto-Algorithm", "unknown", "unknown", 0, 0, "Pin explicit PQC/symmetric allowlist", "Algorithm name resolved dynamically at runtime; static inspection cannot verify quantum resistance", "", "UNKNOWN"),
@@ -330,7 +351,6 @@ ALIASES: dict[str, str] = {
     "SHA2-512/224": "SHA-224",
     "SHA1": "SHA-1",
     "SHA_1": "SHA-1",
-    "MD4": "MD5",
     "SHA3_224": "SHA3-224",
     "SHA3_256": "SHA3-256",
     "SHA3_384": "SHA3-384",
@@ -433,6 +453,14 @@ ALIASES: dict[str, str] = {
     "DILITHIUM3": "ML-DSA-65",
     "DILITHIUM5": "ML-DSA-87",
     "SPHINCS+": "SLH-DSA",
+    "FALCON-512": "FN-DSA-512",
+    "FALCON512": "FN-DSA-512",
+    "FALCON-PADDED-512": "FN-DSA-512",
+    "FALCON-1024": "FN-DSA-1024",
+    "FALCON1024": "FN-DSA-1024",
+    "FALCON-PADDED-1024": "FN-DSA-1024",
+    "FNDSA512": "FN-DSA-512",
+    "FNDSA1024": "FN-DSA-1024",
     "ARGON2ID": "ARGON2",
     "ARGON2I": "ARGON2",
     "ARGON2D": "ARGON2",
@@ -578,7 +606,12 @@ def resolve_algo(raw: str, surface: str = "") -> AlgoSpec:
             return ALGO_CATALOG["ML-DSA-65"]
         return ALGO_CATALOG["ML-DSA"]
     if "SLH-DSA" in norm or "SLHDSA" in key or "SPHINCS" in key:
+        m_slh = re.search(r"(SHA2|SHAKE)[-_]?(128|192|256)[-_]?([SF])", key)
+        if m_slh:
+            return ALGO_CATALOG[f"SLH-DSA-{m_slh.group(1)}-{m_slh.group(2)}{m_slh.group(3)}"]
         return ALGO_CATALOG["SLH-DSA"]
+    if "FN-DSA" in norm or "FNDSA" in key or "FALCON" in key:
+        return ALGO_CATALOG["FN-DSA-1024" if "1024" in key else ("FN-DSA-512" if "512" in key else "FN-DSA")]
     if "XMSS" in key or re.search(r"\b(LMS|HSS)\b", norm):
         return ALGO_CATALOG["LMS"]
 
@@ -656,8 +689,10 @@ def resolve_algo(raw: str, surface: str = "") -> AlgoSpec:
         return ALGO_CATALOG["SHA-224"]
     if "SHA1" in key or "SHA-1" in norm:
         return ALGO_CATALOG["SHA-1"]
-    if "MD5" in key or "MD4" in key:
+    if "MD5" in key:
         return ALGO_CATALOG["MD5"]
+    if "MD4" in key:
+        return ALGO_CATALOG["MD4"]
 
     return AlgoSpec(
         canonical=raw.strip() or "Unknown",

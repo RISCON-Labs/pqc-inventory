@@ -14,9 +14,10 @@ Assuming Shor's algorithm breaks integer-factorization and discrete-logarithm pr
   - Hybrid TLS/SSH Key Exchange: **X25519MLKEM768**, **SecP256r1MLKEM768**, **SecP384r1MLKEM1024**, **mlkem768x25519-sha256**, **sntrup761x25519-sha512** ([RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.txt))
 - **`모름` (`unknown`)**: Dynamically resolved runtime algorithms, unsigned DNS zones, unobserved DKIM selectors, or unreachable endpoints.
 
-## Supported Static & Runtime Surfaces (`v0.6.0`)
+## Supported Static & Runtime Surfaces (`v0.7.0`)
 
 - **Source code**: Python, Go, Java, JavaScript/TypeScript, Rust, C, and C++ (`pqc_inventory/lang_scanners.py` + `pqc_inventory/scanners.py`).
+- **Libraries added in `v0.7.0`** (`pqc_inventory/library_rules.py`): BoringSSL/AWS-LC (`EVP_aead_*`, `EVP_hpke_*`, `MLKEM*`, `MLDSA*`, `SLHDSA_*`, `XWING_*`, `X25519`/`ED25519_*`, `SSL_GROUP_*`), Tink key templates (Python, Go, Java), the full `PSA_ALG_*` set, Mbed TLS suite and group constants, wolfSSL groups and hash types, the remaining liboqs schemes, Go `crypto/hpke` and `x/crypto/ssh` constants, Spring Security encoders and `Encryptors`, and JJWT `ENC`/`KEY`. Each table is built from the names the library publishes in its own headers or documentation.
 - **Certificates & public keys**: X.509 certificates and chains, SPKI public keys, OpenSSH public keys and `-cert.pub` wire headers (strictly public headers only).
 - **Infrastructure & protocol configs**: nginx, Envoy, HAProxy, Kubernetes/ingress/cert-manager YAML, `sshd_config`/`ssh_config`, `openssl.cnf`, `java.security`, and shell invocations.
 - **Live & runtime surfaces**: TLS/DNS endpoint probes and read-only dynamic library linkage inspection (`otool -L` on macOS, `ldd` on Linux in the frozen `v0.6.0` release).
@@ -51,7 +52,7 @@ python3 -I pqc-inventory.py scan --config targets.example.json --out cbom.json
 python3 -I -m unittest discover -s tests -v
 ```
 
-All 38 unit tests covering the core scanner, multi-language ecosystems (`v0.5`), `v0.6` completeness, and read-only runtime scanning run in under 1 second with Python standard library dependencies only.
+All 60 unit tests covering the core scanner, multi-language ecosystems (`v0.5`), `v0.6` completeness, the `v0.7` library rules (one positive and one negative case per rule), and read-only runtime scanning run in a few seconds with Python standard library dependencies only.
 
 ## Blind Holdout Benchmark (`v0.6.0`, Attempt 3 — `holdout_a3`)
 
@@ -82,6 +83,23 @@ The frozen `v0.6.0` package (`pqc_inventory/*`, `tests/*`, `pyproject.toml`, `pq
 Negative controls on `holdout_a3`: `ctrl_empty` Det F1 `0.0000`, `ctrl_shifted_labels` Det F1 `0.0908`, `ctrl_naive_grep` Det F1 `0.4899` (HN file FPR `0.6923`).
 
 Seal receipts (`sillok.risconlabs.com`): Freeze `S-20261207-3437`, Static Audit `S-20261207-3440`, Holdout Snapshot `S-20261207-3441`, Pre-Lock Prediction `S-20261207-3442`, Official Resolution `S-20261207-3443`.
+
+## What Changed in `v0.7.0`
+
+`v0.6.0` was scored once, frozen, on three benchmarks made by other groups; those first scores stand and are not replaced by anything below. `v0.7.0` was then improved with those benchmarks open. The numbers here are therefore **after-improvement scores on development data**, not first scores and not evidence of accuracy on unseen code.
+
+| Data (TP / FP / FN, F1) | `v0.6.0` | `v0.7.0` (development) |
+|---|---|---|
+| groundtruth-pqc `v0.24`, Python | 52 / 0 / 16, 0.867 | 56 / 0 / 12, 0.903 |
+| groundtruth-pqc `v0.24`, Java | 50 / 4 / 29, 0.752 | 59 / 0 / 20, 0.855 |
+| groundtruth-pqc `v0.24`, Go | 49 / 2 / 21, 0.810 | 59 / 0 / 11, 0.915 |
+| groundtruth-pqc `v0.24`, C | 68 / 2 / 41, 0.760 | 91 / 0 / 18, 0.910 |
+| BF-CBOM micro (Java, Python, Go) | 14 of 14 each, decoys 0 / 24 | 14 of 14 each, decoys 0 / 24 |
+| SCANOSS crypto-benchmark Suite A | 477 / 88 / 939, 0.482 | 486 / 88 / 930, 0.488 |
+| SCANOSS crypto-benchmark Suite C, `files` | 107 / 6 / 107, 0.654 | 107 / 6 / 107, 0.654 |
+| `holdout_a3` (retired, 24 projects) | 472 / 6 / 63, 0.932 | 474 / 4 / 61, 0.936 |
+
+Labels corrected in `v0.7.0`: Spring's Argon2, scrypt and PBKDF2 encoders were reported as bcrypt; MD4 was reported as MD5; PSA PBKDF2 was reported as HMAC; TLS named groups such as P-256 were reported as ECDSA instead of ECDHE; PSA ECDH on a Montgomery key was reported as ECDH instead of X25519.
 
 ## Explicit Limitations and What This Tool Does Not Claim
 

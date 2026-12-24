@@ -1,4 +1,4 @@
-"""Multi-surface cryptographic scanners v0.6.0.
+"""Multi-surface cryptographic scanners v0.7.0.
 
 Covers:
   - Pure-Python ASN.1 DER OID parser for multi-PEM X.509 chains, CSRs, DH params, & SPKI public keys (classic + RSASSA-PSS hash + FIPS 203/204/205 + RFC 8708/8391 LMS/XMSS)
@@ -33,6 +33,7 @@ from .lang_scanners import (
     scan_js_ts,
     scan_rust,
 )
+from .library_rules import expand_tink_template
 from .safety import is_forbidden_dir, is_forbidden_file, safe_read_public_pem_or_cert
 from .taxonomy import DNSSEC_ALG_MAP, HASH_OID_TO_ALGO, OID_TO_ALGOS, resolve_algo
 
@@ -479,7 +480,7 @@ _PY_CRYPTO_PREFIXES = (
     "hashlib", "hmac", "ssl", "jwt", "jose", "authlib", "cryptography",
     "Crypto", "Cryptodome", "nacl", "oqs", "pqcrypto", "bcrypt", "argon2",
     "passlib", "ecdsa", "rsa", "blake3", "pyhss", "lms", "hss", "xmss", "hss_lms",
-    "hashsigs", "django.contrib.auth.hashers",
+    "hashsigs", "django.contrib.auth.hashers", "tink",
 )
 
 _DJANGO_HASHER_MAP: dict[str, tuple[str, ...]] = {
@@ -691,6 +692,10 @@ def _scan_python_ast(src: str, rel: str) -> list[CryptoFinding] | None:
                 parts = full.split(".")
                 if full.startswith("hashlib.") and parts[-1] in hashlib_funcs:
                     add("repo", hashlib_funcs[parts[-1]], lineno, f"Python ref {full}")
+                elif full.startswith("tink.") and (parts[-2].endswith("_key_templates") or parts[-1].endswith("_template")):
+                    # tink.aead.aead_key_templates.AES256_GCM, tink.jwt.jwt_hs256_template
+                    for tok in expand_tink_template(parts[-1]):
+                        add("repo", tok, lineno, f"Tink {full}")
                 elif "hashes." in full and parts[-1] in crypto_hashes_cls:
                     add("repo", crypto_hashes_cls[parts[-1]], lineno, f"cryptography {full}")
                 elif full.startswith(("cryptography.", "ec.")) and parts[-1] in ("SECP256R1", "SECP384R1", "SECP521R1", "SECP256K1"):
@@ -886,7 +891,7 @@ def _scan_python_ast(src: str, rel: str) -> list[CryptoFinding] | None:
             elif full.endswith(("ChaCha20_Poly1305.new", "ChaCha20.new")):
                 add("repo", "CHACHA20-POLY1305", lineno, f"PyCryptodome {full}")
             elif full.endswith(("MD5.new", "MD4.new")):
-                add("repo", "MD5", lineno, f"PyCryptodome {full}")
+                add("repo", "MD4" if "MD4" in full else "MD5", lineno, f"PyCryptodome {full}")
             elif full.endswith("SHA1.new"):
                 add("repo", "SHA-1", lineno, f"PyCryptodome {full}")
             elif full.endswith(("SHA224.new", "SHA256.new", "SHA384.new", "SHA512.new")):

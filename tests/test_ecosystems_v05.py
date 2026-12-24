@@ -34,7 +34,7 @@ def _fams_for(root: Path, filename: str, content: str) -> set[str]:
 
 class TestEcosystemsV05(unittest.TestCase):
     def test_version_is_0_5_0(self) -> None:
-        self.assertEqual(__version__, "0.6.0")
+        self.assertEqual(__version__, "0.7.0")
 
     # ------------------------------------------------------------------
     # 1. RUST ECOSYSTEM

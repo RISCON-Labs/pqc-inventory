@@ -69,7 +69,7 @@ def _pem_block(label: str, der: bytes) -> str:
 
 class TestV06Completeness(unittest.TestCase):
     def test_version_is_0_6_0(self) -> None:
-        self.assertEqual(__version__, "0.6.0")
+        self.assertEqual(__version__, "0.7.0")
 
     # ------------------------------------------------------------------
     # 1. OPENSSH PUBLIC KEYS (.pub, authorized_keys, known_hosts, *-cert.pub)
