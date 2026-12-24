@@ -1,4 +1,4 @@
-"""Multi-surface cryptographic scanners v0.7.0.
+"""Multi-surface cryptographic scanners v0.7.1.
 
 Covers:
   - Pure-Python ASN.1 DER OID parser for multi-PEM X.509 chains, CSRs, DH params, & SPKI public keys (classic + RSASSA-PSS hash + FIPS 203/204/205 + RFC 8708/8391 LMS/XMSS)
@@ -24,6 +24,7 @@ import subprocess
 from .lang_scanners import (
     CryptoFinding,
     _emit,
+    add_assets,
     expand_tls_cipher_suite,
     expand_tls_group,
     finalize_file_findings,
@@ -33,6 +34,8 @@ from .lang_scanners import (
     scan_js_ts,
     scan_rust,
 )
+from .asset_rules import AssetHit, python_assets
+from .flow_rules import NameFlow
 from .library_rules import expand_tink_template
 from .safety import is_forbidden_dir, is_forbidden_file, safe_read_public_pem_or_cert
 from .taxonomy import DNSSEC_ALG_MAP, HASH_OID_TO_ALGO, OID_TO_ALGOS, resolve_algo
@@ -496,6 +499,9 @@ _DJANGO_HASHER_MAP: dict[str, tuple[str, ...]] = {
     "UnsaltedSHA1PasswordHasher": ("SHA-1",),
     "CryptPasswordHasher": ("DES",),
 }
+
+
+_PY_ASSET_HINT = re.compile(r"urandom|getrandom|secrets|ssl|SSL|SystemRandom|nacl|Crypto|bcrypt|cryptography|\brsa\b|paramiko|ecdsa|jwt|pyotp|joserfc")
 
 
 def _scan_python_ast(src: str, rel: str) -> list[CryptoFinding] | None:
@@ -1076,6 +1082,29 @@ def _scan_python_ast(src: str, rel: str) -> list[CryptoFinding] | None:
             )
         ):
             add("repo", "LMS", lineno, f"Stateful HBS {full}")
+
+    targets: dict[int, str] = {}
+    nodes = list(ast.walk(tree)) if _PY_ASSET_HINT.search(src) else []
+    for stmt in nodes:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+            tgt = stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target
+            for sub in ast.walk(stmt.value):
+                if isinstance(sub, ast.Call):
+                    targets[id(sub)] = _ast_dotted_name(tgt)
+        elif isinstance(stmt, ast.Call):
+            for kw in stmt.keywords:
+                if kw.arg and isinstance(kw.value, ast.Call):
+                    targets[id(kw.value)] = kw.arg
+    hits: list[AssetHit] = []
+    for call in nodes:
+        if not isinstance(call, ast.Call):
+            continue
+        full = resolve_dotted(call.func)
+        method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+        recv = _ast_dotted_name(call.func.value) if isinstance(call.func, ast.Attribute) else ""
+        for kind, label, ev in python_assets(full, method, {k.arg for k in call.keywords if k.arg}, len(call.args), targets.get(id(call), ""), imported_mods, recv):
+            hits.append((call.lineno, call.col_offset, kind, label, ev))
+    add_assets(findings, rel, hits)
 
     return finalize_file_findings(findings)
 
@@ -1725,12 +1754,29 @@ JS_TS_EXTS = {".js", ".mjs", ".cjs", ".ts", ".tsx"}
 CONFIG_EXTS = {".sh", ".bash", ".zsh", ".yaml", ".yml", ".toml", ".conf", ".cfg", ".cnf", ".zone", ".bind", ".security"}
 
 
-def scan_repository(repo_path: Path) -> list[CryptoFinding]:
-    """Scan a repository directory while enforcing strict secret/key non-access boundaries."""
+_TEST_DIR = frozenset("test tests __tests__ testing testdata test-data spec specs e2e androidtest testfixtures __mocks__".split())
+_TEST_FILE = re.compile(
+    r"(?:test_.+|.+_test|conftest)\.py|.+_test\.(?:go|rs|c|cc|cpp|cxx)|.+\.(?:test|spec)\.[cm]?[jt]sx?|.+(?:Test|Tests|TestCase|IT)\.java"
+)
+
+
+def is_test_path(rel: str) -> bool:
+    """Whether a path below the scanned folder is test code, by the naming rules of each language's test runner."""
+    parts = rel.split("/")
+    return any(p.lower() in _TEST_DIR for p in parts[:-1]) or _TEST_FILE.fullmatch(parts[-1]) is not None
+
+
+def scan_repository(repo_path: Path, assets: bool = False) -> list[CryptoFinding]:
+    """Scan a repository directory while enforcing strict secret/key non-access boundaries.
+
+    Returns algorithm findings. With assets=True (what the command line uses) the list also holds certificate,
+    protocol, key-material and random-draw assets, whose surface starts with "asset-".
+    """
     repo_path = repo_path.resolve()
     if is_forbidden_dir(repo_path):
         return []
     findings: list[CryptoFinding] = []
+    flow = NameFlow(repo_path)
 
     for root, dirs, files in os.walk(repo_path):
         root_p = Path(root)
@@ -1773,18 +1819,21 @@ def scan_repository(repo_path: Path) -> list[CryptoFinding]:
                 ast_hits = _scan_python_ast(src, rel)
                 if ast_hits is not None:
                     findings.extend(ast_hits)
+                flow.add_source(fpath, rel, "python", src)
             elif ext in C_CPP_EXTS:
                 try:
                     src = fpath.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
                 findings.extend(scan_c_cpp(src, rel))
+                flow.add_source(fpath, rel, "c", src)
             elif ext == ".go":
                 try:
                     src = fpath.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
                 findings.extend(scan_go(src, rel))
+                flow.add_source(fpath, rel, "go", src)
             elif ext == ".rs":
                 try:
                     src = fpath.read_text(encoding="utf-8", errors="ignore")
@@ -1797,12 +1846,14 @@ def scan_repository(repo_path: Path) -> list[CryptoFinding]:
                 except OSError:
                     continue
                 findings.extend(scan_java(src, rel))
+                flow.add_source(fpath, rel, "java", src)
             elif ext in JS_TS_EXTS:
                 try:
                     src = fpath.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
                 findings.extend(scan_js_ts(src, rel))
+                flow.add_source(fpath, rel, "js", src)
             elif ext == ".json":
                 if sz > 65536:
                     continue
@@ -1819,7 +1870,12 @@ def scan_repository(repo_path: Path) -> list[CryptoFinding]:
                     continue
                 findings.extend(_scan_config_or_shell(src, rel, lower))
 
-    return findings
+    reported = {(f.location, f.spec.canonical) for f in findings}
+    findings.extend(f for f in flow.resolve() if (f.location, f.spec.canonical) not in reported)
+    for f in findings:  # test code is read like any other code, and marked so that a reader can tell it apart
+        if is_test_path(f.location.partition("/")[2].rpartition(":")[0]):
+            f.metadata["test_code"] = "true"
+    return findings if assets else [f for f in findings if not f.surface.startswith("asset-")]
 
 
 # =============================================================================

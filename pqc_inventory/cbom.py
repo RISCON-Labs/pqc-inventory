@@ -6,6 +6,7 @@ import hashlib
 import uuid
 
 from . import __version__
+from .asset_rules import SURFACE_TO_ASSET_TYPE
 from .scanners import CryptoFinding
 
 
@@ -15,8 +16,8 @@ def build_cyclonedx_cbom(
     deterministic_seed: str | None = None,
 ) -> dict:
     """Serialize CryptoFinding items into a CycloneDX 1.6 CBOM document with broken/survives/unknown counts."""
-    counts_ko = {"깨짐": 0, "버팀": 0, "모름": 0}
-    counts_en = {"broken": 0, "survives": 0, "unknown": 0}
+    counts_ko = {"깨짐": 0, "버팀": 0, "모름": 0, "해당없음": 0}
+    counts_en = {"broken": 0, "survives": 0, "unknown": 0, "not_applicable": 0}
     by_surface: dict[str, int] = {}
 
     components: list[dict] = []
@@ -31,11 +32,11 @@ def build_cyclonedx_cbom(
         bom_ref = f"cbom-{idx:05d}-{digest_id}"
         dep_refs.append(bom_ref)
 
-        asset_type = "certificate" if f.surface in ("cert", "tls-cert") else (
+        asset_type = SURFACE_TO_ASSET_TYPE.get(f.surface) or ("certificate" if f.surface in ("cert", "tls-cert") else (
             "protocol" if f.surface in ("tls-kex", "tls-cipher") else (
                 "related-crypto-material" if f.surface == "ssh-key" else "algorithm"
             )
-        )
+        ))
         crypto_props: dict = {
             "assetType": asset_type,
             "algorithmProperties": {
@@ -44,6 +45,15 @@ def build_cyclonedx_cbom(
                 "nistQuantumSecurityCategory": f.spec.quantum_cat,
             },
         }
+        if f.surface.startswith("asset-") and asset_type != "algorithm":
+            # The call creates or parses the object; which algorithm it holds is not visible here
+            del crypto_props["algorithmProperties"]
+            if asset_type == "protocol":
+                crypto_props["protocolProperties"] = {"type": f.spec.canonical.lower()}
+            elif asset_type == "certificate":
+                crypto_props["certificateProperties"] = {"certificateFormat": f.spec.canonical}
+            else:
+                crypto_props["relatedCryptoMaterialProperties"] = {"type": f.spec.canonical}
         if f.spec.oid:
             crypto_props["oid"] = f.spec.oid
 
@@ -109,6 +119,7 @@ def build_cyclonedx_cbom(
                 {"name": "riscon:pqc:count_깨짐", "value": str(counts_ko["깨짐"])},
                 {"name": "riscon:pqc:count_버팀", "value": str(counts_ko["버팀"])},
                 {"name": "riscon:pqc:count_모름", "value": str(counts_ko["모름"])},
+                {"name": "riscon:pqc:count_해당없음", "value": str(counts_ko["해당없음"])},
                 {"name": "riscon:pqc:surfaces_json", "value": str(dict(sorted(by_surface.items())))},
             ],
         },

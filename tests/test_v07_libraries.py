@@ -13,7 +13,7 @@ from pqc_inventory.taxonomy import resolve_algo
 
 def at(findings, line=None):
     """Canonical names found, on one line or in the whole file."""
-    return {f.spec.canonical for f in findings if line is None or f.location.endswith(f":{line}")}
+    return {f.spec.canonical for f in findings if not f.surface.startswith("asset-") and (line is None or f.location.endswith(f":{line}"))}
 
 
 class BoringSslRules(unittest.TestCase):
@@ -157,9 +157,9 @@ class GoRules(unittest.TestCase):
 
     def test_tls_curve_is_key_exchange(self):
         src = 'package a\nimport "crypto/tls"\nvar c = tls.Config{CurvePreferences: []tls.CurveID{tls.CurveP256}}\n'
-        self.assertEqual({x.spec.family for x in scan_go(src, "a.go")}, {"ECDH"})
+        self.assertEqual(at(scan_go(src, "a.go")), {"ECDHE-P256"})
         sig = 'package a\nimport "crypto/elliptic"\nvar c = elliptic.P256()\n'
-        self.assertEqual({x.spec.family for x in scan_go(sig, "a.go")}, {"ECDSA"})
+        self.assertEqual(at(scan_go(sig, "a.go")), {"ECDSA-P256"})
 
 
 class SpringAndJjwtRules(unittest.TestCase):

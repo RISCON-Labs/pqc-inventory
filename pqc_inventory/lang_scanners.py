@@ -1,4 +1,4 @@
-"""Multi-ecosystem language scanners for pqc-inventory v0.7.0.
+"""Multi-ecosystem language scanners for pqc-inventory v0.7.1.
 
 Covers:
   - Rust: RustCrypto crates, ring, aws_lc_rs, jsonwebtoken, rustls, oqs, sodiumoxide,
@@ -23,10 +23,12 @@ Anti-FP guarantee:
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import re
 from typing import Callable
 
+from .asset_rules import AssetHit, asset_spec, c_assets, go_assets, java_assets, js_assets, jsonwebtoken_default_hits, rust_assets
 from .library_rules import (
     GO_SSH_CONSTS,
     PsaContext,
@@ -391,14 +393,53 @@ def _emit(
     raw_alg: str,
     ev: str,
     meta: dict[str, str] | None = None,
+    call: int = 0,
 ) -> None:
+    """Add a finding unless the same algorithm is already reported on this line. call numbers a repeated call on one line."""
     spec = resolve_algo(raw_alg, surface=surface)
     if spec.family == "UNKNOWN" and raw_alg != "DYNAMIC-ALGO":
         return
-    k = (lineno, surface, spec.canonical)
+    k = (lineno, surface, spec.canonical if call == 0 else f"{spec.canonical}#{call}")
     if k not in seen:
         seen.add(k)
         findings.append(CryptoFinding(surface, raw_alg, spec, f"{rel}:{lineno}", ev, metadata=dict(meta or {})))
+
+
+def sized(tok: str, text: str) -> str:
+    """tok with the key or digest size that is written at the call, when exactly one size is written there."""
+    if tok == "SHA-256":
+        found = set(re.findall(r"(?i)sha(?:2?[-_])?(224|256|384|512)", text))
+        return f"SHA-{found.pop()}" if len(found) == 1 else tok
+    if tok.startswith("AES-256"):
+        found = {a or b for a, b in re.findall(r"(?i)aes[-_]?(128|192|256)|\bA(128|192|256)(?=GCM|KW|CBC)", text)}
+        return tok.replace("256", found.pop(), 1) if len(found) == 1 else tok
+    return tok
+
+
+def add_assets(findings: list[CryptoFinding], rel: str, hits: Iterable[AssetHit]) -> None:
+    """Report certificate, protocol, key-material and random-draw assets; two calls on one line are two assets."""
+    seen: set[tuple[int, int, str, str]] = set()
+    for lineno, col, kind, label, ev in hits:
+        if (lineno, col, kind, label) in seen:
+            continue
+        seen.add((lineno, col, kind, label))
+        findings.append(CryptoFinding(f"asset-{kind}", label, asset_spec(kind, label), f"{rel}:{lineno}", ev))
+
+
+def join_open_calls(code_lines: list[str], nostr_lines: list[str]) -> None:
+    """`createCipheriv(` with "aes-256-gcm" on the next line: copy that literal to the line of the call."""
+    for i in range(len(nostr_lines) - 1):
+        if not nostr_lines[i].rstrip().endswith("("):
+            continue
+        j = i + 1
+        while j < len(nostr_lines) and j < i + 4 and not nostr_lines[j].strip():
+            j += 1
+        m = re.match(r"""\s*(["'`])( *)\1\s*[,)]""", nostr_lines[j]) if j < len(nostr_lines) else None
+        if m:
+            start = m.start(1)
+            pad = " " * (max(len(code_lines[i]), len(nostr_lines[i])) - len(code_lines[i]))
+            code_lines[i] += pad + code_lines[j][start:m.end()]
+            nostr_lines[i] = nostr_lines[i].ljust(len(code_lines[i]) - (m.end() - start)) + nostr_lines[j][start:m.end()]
 
 
 def finalize_file_findings(findings: list[CryptoFinding]) -> list[CryptoFinding]:
@@ -410,10 +451,16 @@ def finalize_file_findings(findings: list[CryptoFinding]) -> list[CryptoFinding]
     has_aes_ecb = any(f.spec.family == "AES-ECB" for f in findings)
     has_explicit_aes = any(f.spec.family == "AES" and f.metadata.get("hint") != "modeless_aes" for f in findings)
     has_3des = any(f.spec.family == "3DES" for f in findings)
+    explicit = {f.spec.family for f in findings if f.metadata.get("hint") != "type_ref"}
+    type_only: set[str] = set()
     has_explicit_des = any(f.spec.family == "DES" and f.metadata.get("hint") != "des_setup" for f in findings)
 
     out: list[CryptoFinding] = []
     for f in findings:
+        if f.metadata.get("hint") == "type_ref":  # `key *rsa.PublicKey` names a type; one line stands for it if nothing else does
+            if f.spec.family in explicit or f.spec.family in type_only:
+                continue
+            type_only.add(f.spec.family)
         if has_aes_ecb and not has_explicit_aes and f.spec.family == "AES" and f.metadata.get("hint") == "modeless_aes":
             continue
         if has_3des and not has_explicit_des and f.spec.family == "DES" and f.metadata.get("hint") == "des_setup":
@@ -571,8 +618,8 @@ def _parse_botan_spec(spec_str: str) -> list[str]:
 
 _C_EVP_MAP: dict[str, str] = {
     "aes_256_gcm": "AES-256-GCM", "aes_128_gcm": "AES-128-GCM", "aes_192_gcm": "AES-192-GCM",
-    "aes_256_cbc": "AES-256-CBC", "aes_128_cbc": "AES-128-CBC", "aes_192_cbc": "AES-256-CBC",
-    "aes_256_ctr": "AES-256-CTR", "aes_128_ctr": "AES-128", "aes_192_ctr": "AES-256-CTR",
+    "aes_256_cbc": "AES-256-CBC", "aes_128_cbc": "AES-128-CBC", "aes_192_cbc": "AES-192",
+    "aes_256_ctr": "AES-256-CTR", "aes_128_ctr": "AES-128", "aes_192_ctr": "AES-192",
     "aes_256_cfb": "AES-256", "aes_128_cfb": "AES-128", "aes_256_cfb128": "AES-256", "aes_128_cfb128": "AES-128",
     "aes_256_ofb": "AES-256", "aes_128_ofb": "AES-128",
     "aes_256_ccm": "AES-256", "aes_128_ccm": "AES-128", "aes_256_xts": "AES-256", "aes_128_xts": "AES-128",
@@ -597,6 +644,7 @@ _C_EVP_MAP: dict[str, str] = {
 def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
     lang = "cpp" if rel.lower().endswith((".cc", ".cpp", ".hpp", ".cxx")) else "c"
     code_lines, nostr_lines = strip_comments_and_mask_strings(src, lang)
+    join_open_calls(code_lines, nostr_lines)
     findings: list[CryptoFinding] = []
     seen: set[tuple[int, str, str]] = set()
 
@@ -739,6 +787,16 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
             tok = _C_EVP_MAP.get(m.group(1))
             if tok:
                 _emit(findings, seen, rel, lineno, "repo", tok, f"OpenSSL EVP_{m.group(1)}()")
+        # The same functions named without a call: a macro body, a function pointer or a table entry
+        if inc_openssl and not re.match(r"\s*#\s*(?:undef|if|ifdef|ifndef|elif)\b|\s*#\s*define\s+EVP_", nline):
+            for m in re.finditer(r"(?:(?<=[=,{(?:&|\s])|^)EVP_([a-z0-9_]+)\b(?!\s*\()", nline):
+                tok = _C_EVP_MAP.get(m.group(1))
+                if tok:
+                    _emit(findings, seen, rel, lineno, "repo", tok, f"OpenSSL EVP_{m.group(1)} passed by name")
+        for m in re.finditer(r"\bEVP_get_(?:digest|cipher)bynid\s*\(\s*NID_(\w+)\s*\)", nline):
+            tok = _C_EVP_MAP.get(m.group(1))
+            if tok:
+                _emit(findings, seen, rel, lineno, "repo", tok, f"OpenSSL NID_{m.group(1)}")
         for m in re.finditer(r"\bEVP_PKEY_(RSA_PSS|RSA|EC|ED25519|ED448|X25519|X448|DSA|DHX|DH|HMAC|HKDF|SCRYPT)\b", nline):
             p = m.group(1)
             tok = "DH" if p == "DHX" else ("RSA-PSS" if p == "RSA_PSS" else p)
@@ -839,7 +897,7 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
         if re.search(r"\bmbedtls_blowfish_", nline):
             _emit(findings, seen, rel, lineno, "repo", "BLOWFISH", "mbedTLS Blowfish")
         if re.search(r"\bmbedtls_sha(?:256|384|512)(?:\b|_)|\bMBEDTLS_MD_SHA(?:224|256|384|512)\b", nline):
-            _emit(findings, seen, rel, lineno, "repo", "SHA-256", "mbedTLS SHA-2")
+            _emit(findings, seen, rel, lineno, "repo", sized("SHA-256", nline), "mbedTLS SHA-2")
         if re.search(r"\bmbedtls_sha3_|\bMBEDTLS_MD_SHA3_(?:224|256|384|512)\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "SHA3-256", "mbedTLS SHA-3")
         if re.search(r"\bmbedtls_sha1(?:\b|_)|\bMBEDTLS_MD_SHA1\b", nline):
@@ -904,7 +962,7 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
         if re.search(r"\bwc_Arc4", nline):
             _emit(findings, seen, rel, lineno, "repo", "RC4", "wolfCrypt ARC4")
         if re.search(r"\bwc_(?:Init)?Sha(?:224|256|384|512)(?:Update|Final|Hash|Copy)?\b|\bWC_SHA(?:224|256|384|512)\b", nline):
-            _emit(findings, seen, rel, lineno, "repo", "SHA-256", "wolfCrypt SHA-2")
+            _emit(findings, seen, rel, lineno, "repo", sized("SHA-256", nline), "wolfCrypt SHA-2")
         if re.search(r"\bwc_(?:Init)?(?:Sha3|Shake)\w*|\bWC_SHA3_\d+\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "SHA3-256", "wolfCrypt SHA-3")
         if re.search(r"\bwc_(?:InitSha|ShaUpdate|ShaFinal|ShaHash)\b|\bWC_SHA\b", nline):
@@ -938,12 +996,12 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
             (rf"\b{botan_pfx}argon2\s*\(", "ARGON2"),
             (rf"\b{botan_pfx}scrypt\s*\(", "SCRYPT"),
             (rf"\b{botan_pfx}pbkdf2\s*\(", "PBKDF2"),
-            (rf"\b{botan_pfx}SHA_(?:224|256|384|512)\b", "SHA-256"),
+            *((rf"\b{botan_pfx}SHA_{n}\b", f"SHA-{n}") for n in (224, 256, 384, 512)),
             (rf"\b{botan_pfx}SHA_3\b", "SHA3-256"),
             (rf"\b{botan_pfx}SHA_160\b", "SHA-1"),
             (rf"\b{botan_pfx}MD5\b", "MD5"),
             (rf"\b{botan_pfx}BLAKE2b\b", "BLAKE2B"),
-            (rf"\b{botan_pfx}AES_(?:128|192|256)\b", "AES-256"),
+            *((rf"\b{botan_pfx}AES_{n}\b", f"AES-{n}") for n in (128, 192, 256)),
             (rf"\b{botan_pfx}ChaCha20Poly1305\b", "CHACHA20-POLY1305"),
         ]:
             if re.search(pat_s, nline):
@@ -1025,7 +1083,7 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
         if re.search(rf"\b{cpp_pfx}SHA1\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "SHA-1", "Crypto++ SHA1")
         if re.search(rf"\b{cpp_pfx}SHA(?:224|256|384|512)\b", nline):
-            _emit(findings, seen, rel, lineno, "repo", "SHA-256", "Crypto++ SHA-2")
+            _emit(findings, seen, rel, lineno, "repo", sized("SHA-256", nline), "Crypto++ SHA-2")
         if re.search(rf"\b{cpp_pfx}(?:SHA3_(?:224|256|384|512)|SHAKE(?:128|256))\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "SHA3-256", "Crypto++ SHA-3")
         if re.search(rf"\b{cpp_pfx}BLAKE2[bs]\b", nline):
@@ -1052,6 +1110,7 @@ def scan_c_cpp(src: str, rel: str) -> list[CryptoFinding]:
         if re.search(r"\bbcrypt_(?:hashpw|gensalt|checkpw)\s*\(", nline):
             _emit(findings, seen, rel, lineno, "repo", "BCRYPT", "libbcrypt")
 
+    add_assets(findings, rel, c_assets(nostr_lines))
     return finalize_file_findings(findings)
 
 
@@ -1178,7 +1237,7 @@ def _rust_path_to_algos(full_path: str) -> list[tuple[str, str, dict[str, str]]]
             return [("repo", "AES-128-GCM" if "128" in last else "AES-256-GCM", {})]
     if crate == "aes":
         if last in ("Aes128", "Aes192", "Aes256", "Aes128Enc", "Aes256Enc"):
-            return [("repo", "AES-256", {"hint": "modeless_aes"})]
+            return [("repo", sized("AES-256", last), {"hint": "modeless_aes"})]
     if crate == "chacha20poly1305" or crate == "chacha20":
         if last in ("ChaCha20Poly1305", "XChaCha20Poly1305", "ChaCha20", "XChaCha20"):
             return [("repo", "CHACHA20-POLY1305", {})]
@@ -1370,6 +1429,7 @@ def _rust_path_to_algos(full_path: str) -> list[tuple[str, str, dict[str, str]]]
 
 def scan_rust(src: str, rel: str) -> list[CryptoFinding]:
     code_lines, nostr_lines = strip_comments_and_mask_strings(src, "rust")
+    join_open_calls(code_lines, nostr_lines)
     findings: list[CryptoFinding] = []
     seen: set[tuple[int, str, str]] = set()
     nostr_joined = "\n".join(nostr_lines)
@@ -1399,6 +1459,13 @@ def scan_rust(src: str, rel: str) -> list[CryptoFinding]:
                 non_use_chars[idx] = " "
     non_use_joined = "".join(non_use_chars)
     non_use_lines = non_use_joined.splitlines()
+
+    # `type HmacSha256 = Hmac<Sha256>;` makes HmacSha256::new_from_slice(..) a use of both imported types
+    for m in re.finditer(r"\btype\s+(\w+)(?:<[^=;]*>)?\s*=\s*([^;]+);", non_use_joined):
+        for ident in re.findall(r"\w+", m.group(2)):
+            for p in imported_symbols.get(ident, []):
+                if m.group(1) not in imported_symbols or p not in imported_symbols[m.group(1)]:
+                    imported_symbols.setdefault(m.group(1), []).append(p)
 
     # Track whether ECB vs non-ECB block mode crates are used
     has_ecb_crate = "ecb" in imported_crates or bool(re.search(r"\becb::(?:Encryptor|Decryptor)\b", non_use_joined))
@@ -1447,22 +1514,36 @@ def scan_rust(src: str, rel: str) -> list[CryptoFinding]:
         (re.compile(r"\bPKey::generate_x448\b"), "repo", "X448", {}),
     ]
 
+    use_only: list[tuple[int, str, str, dict[str, str]]] = []
+    alias_uses: dict[int, list[int]] = {}
+    for m in re.finditer(r"\btype\s+(\w+)(?:<[^=;]*>)?\s*=", non_use_joined):
+        pat_alias = re.compile(rf"\b{m.group(1)}\s*::")
+        alias_uses[non_use_joined[: m.start()].count("\n") + 1] = [i for i, nl in enumerate(non_use_lines, 1) if pat_alias.search(nl)]
     for lineno, nline in enumerate(nostr_lines, 1):
         if not nline.strip():
             continue
+        body_line = non_use_lines[lineno - 1] if lineno <= len(non_use_lines) else ""
         for pat, surf, tok, meta in direct_patterns:
             if pat.search(nline):
+                if not pat.search(body_line):
+                    use_only.append((lineno, surf, tok, meta))  # an import names an algorithm but does not use it
+                    continue
+                alias_calls = alias_uses.get(lineno, ())  # `type HmacSha256 = hmac::Hmac<..>` counts where HmacSha256 is used
+                if alias_calls:
+                    for ln in alias_calls:
+                        _emit(findings, seen, rel, ln, surf, sized(tok, nline), f"Rust {tok}", meta)
+                    continue
                 # Skip strong HMAC emission for weak-only hmac::Hmac<Sha1> or hmac::Hmac<Md5>
                 if tok == "HMAC" and re.search(r"\bhmac::(?:Simple)?Hmac\s*<\s*(?:sha1::Sha1|md5::Md5|Sha1|Md5)\s*>", nline) and not re.search(r"Sha(?:224|256|384|512)|HMAC_SHA(?:256|384|512)|hmac_sha", nline):
                     continue
-                _emit(findings, seen, rel, lineno, surf, tok, f"Rust {tok}", meta)
+                _emit(findings, seen, rel, lineno, surf, sized(tok, nline), f"Rust {tok}", meta)
         # Emit SHA-2 alongside ring/aws_lc_rs HMAC_SHA256/384/512, PBKDF2_HMAC_SHA256, HKDF_SHA256, or hmac_sha256/512::HMAC/HKDF
         if re.search(r"\b(?:HMAC|PBKDF2_HMAC|HKDF)_SHA(?:256|384|512)\b", nline) and (
             "ring" in imported_crates or "aws_lc_rs" in imported_crates or "ring::" in nline or "aws_lc_rs::" in nline
         ):
-            _emit(findings, seen, rel, lineno, "repo", "SHA-256", "Rust ring/aws_lc_rs SHA-2")
+            _emit(findings, seen, rel, lineno, "repo", sized("SHA-256", nline), "Rust ring/aws_lc_rs SHA-2")
         if re.search(r"\bhmac_sha(?:256|512)::(?:sha384::)?(?:HMAC|HKDF)\b", nline):
-            _emit(findings, seen, rel, lineno, "repo", "SHA-256", "Rust hmac_sha2 SHA-2")
+            _emit(findings, seen, rel, lineno, "repo", sized("SHA-256", nline), "Rust hmac_sha2 SHA-2")
         # jwt_simple direct / imported keypair & key types
         if "jwt_simple" in imported_crates or "jwt_simple::" in nline:
             for m in re.finditer(
@@ -1498,21 +1579,20 @@ def scan_rust(src: str, rel: str) -> list[CryptoFinding]:
         if (ecb_enc_imported or (has_ecb_crate and not non_ecb_enc_imported)) and re.search(r"(?<!::)\b(?:Encryptor|Decryptor)\s*(?:::\s*)?<\s*(?:aes::)?Aes(?:128|192|256)\b", nline):
             _emit(findings, seen, rel, lineno, "repo", "AES-ECB", "Rust ecb::Encryptor<Aes>")
         if (non_ecb_enc_imported or (has_non_ecb_mode and not has_ecb_crate)) and re.search(r"(?<!::)\b(?:Encryptor|Decryptor|Ctr\w+)\s*(?:::\s*)?<\s*(?:aes::)?Aes(?:128|192|256)\b", nline):
-            _emit(findings, seen, rel, lineno, "repo", "AES-256-CBC", "Rust block-mode<Aes>")
+            _emit(findings, seen, rel, lineno, "repo", sized("AES-256-CBC", nline), "Rust block-mode<Aes>")
 
     # 3. Resolve imported symbols referenced in non-`use` code!
     for local, paths in imported_symbols.items():
         if local == "*":
             continue
         pat_sym = re.compile(rf"\b{re.escape(local)}\b")
-        # Find first line in non-use code where symbol is actually referenced
-        hit_line = None
-        for idx, nline in enumerate(non_use_lines, 1):
-            if pat_sym.search(nline):
-                hit_line = idx
-                break
-        if hit_line is None:
+        # Lines that call or construct the symbol (Sha256::new(), Hmac::<Sha256>::new_from_slice(..)); if the
+        # file only names it (a type alias or a signature), the first such line stands for it
+        pat_call = re.compile(rf"\b{re.escape(local)}\s*(?:::|\()")
+        ref_lines = [i for i, nl in enumerate(non_use_lines, 1) if pat_sym.search(nl) and not alias_uses.get(i)]
+        if not ref_lines:
             continue
+        call_lines = [i for i in ref_lines if pat_call.search(non_use_lines[i - 1])] or ref_lines[:1]
         for full_p in paths:
             # Handle module-level import like `use ring::aead;` + `aead::AES_256_GCM` or `use hmac_sha256;` + `hmac_sha256::Hash`
             for m_sub in re.finditer(rf"\b{re.escape(local)}::([A-Za-z0-9_]+)", non_use_joined):
@@ -1524,7 +1604,8 @@ def scan_rust(src: str, rel: str) -> list[CryptoFinding]:
                 if tok == "HMAC" and full_p in ("hmac::Hmac", "hmac::SimpleHmac"):
                     if re.search(rf"\b{re.escape(local)}\s*<\s*(?:sha1::Sha1|md5::Md5|Sha1|Md5)\s*>", non_use_joined) and not re.search(rf"\b{re.escape(local)}\s*<\s*(?:sha2::)?Sha(?:224|256|384|512)|Sha3_", non_use_joined):
                         continue
-                _emit(findings, seen, rel, hit_line, surf, tok, f"Rust {full_p}", meta)
+                for hit_line in call_lines:
+                    _emit(findings, seen, rel, hit_line, surf, tok, f"Rust {full_p}", meta)
 
     # 4. Glob import fallback (`use crate::*;`)
     for full_p in imported_symbols.get("*", []):
@@ -1565,10 +1646,27 @@ def scan_rust(src: str, rel: str) -> list[CryptoFinding]:
                             for surf, tok, meta in _rust_path_to_algos(fp):
                                 _emit(findings, seen, rel, 1, surf, tok, f"Rust {fp}", meta)
 
+    reported = {f.spec.family for f in findings}
+    for lineno, surf, tok, meta in use_only:
+        if resolve_algo(tok, surface=surf).family not in reported:
+            _emit(findings, seen, rel, lineno, surf, sized(tok, nostr_lines[lineno - 1]), f"Rust import {tok}", meta)
+
     # If `ecb` crate is imported and `Aes*` is imported (even via type alias or helper), check if ECB is instantiated
     if has_ecb_crate and any(f.spec.family == "AES" and f.metadata.get("hint") == "modeless_aes" for f in findings) and not has_non_ecb_mode:
         _emit(findings, seen, rel, 1, "repo", "AES-ECB", "Rust ecb + aes crate")
 
+    add_assets(findings, rel, rust_assets(nostr_lines))
+    for m in re.finditer(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:pub\s+)?mod\s+\w+\s*\{", nostr_joined := "\n".join(nostr_lines)):
+        depth, end = 0, len(nostr_joined)
+        for i in range(m.end() - 1, len(nostr_joined)):
+            depth += {"{": 1, "}": -1}.get(nostr_joined[i], 0)
+            if depth == 0:
+                end = i
+                break
+        first, last = (nostr_joined.count("\n", 0, p) + 1 for p in (m.start(), end))
+        for f in findings:
+            if first <= int(f.location.rpartition(":")[2]) <= last:
+                f.metadata["test_code"] = "true"
     return finalize_file_findings(findings)
 
 
@@ -1595,7 +1693,7 @@ def _parse_jca_transform(alg_str: str, api_cls: str = "") -> list[tuple[str, dic
         else:
             out.append(("AES-256-GCM", {}))
     elif base in ("AESWRAP", "AES_128", "AES_192", "AES_256"):
-        out.append(("AES-256", {}))
+        out.append((sized("AES-256", base), {}))
     elif base in ("DESEDE", "3DES", "TRIPLEDES"):
         out.append(("3DES", {}))
     elif base == "DES":
@@ -1631,7 +1729,7 @@ def _parse_jca_transform(alg_str: str, api_cls: str = "") -> list[tuple[str, dic
         elif "DES" in base:
             out.append(("DES", {}))
         elif "AES" in base:
-            out.append(("AES-256", {}))
+            out.append((sized("AES-256", base), {}))
         elif "RC4" in base:
             out.append(("RC4", {}))
         elif "RC2" in base:
@@ -1725,6 +1823,7 @@ def _parse_jca_transform(alg_str: str, api_cls: str = "") -> list[tuple[str, dic
 
 def scan_java(src: str, rel: str) -> list[CryptoFinding]:
     code_lines, nostr_lines = strip_comments_and_mask_strings(src, "java")
+    join_open_calls(code_lines, nostr_lines)
     findings: list[CryptoFinding] = []
     seen: set[tuple[int, str, str]] = set()
     code_joined = "\n".join(code_lines)
@@ -1846,7 +1945,7 @@ def scan_java(src: str, rel: str) -> list[CryptoFinding]:
                 (r"\bBlowfishEngine\b", "BLOWFISH"),
                 (r"\bMD5Digest\b", "MD5"),
                 (r"\bSHA1Digest\b", "SHA-1"),
-                (r"\bSHA(?:224|256|384|512)Digest\b", "SHA-256"),
+                *((rf"\bSHA{n}Digest\b", f"SHA-{n}") for n in (224, 256, 384, 512)),
                 (r"\b(?:SHA3Digest|SHAKEDigest)\b", "SHA3-256"),
                 (r"\bBlake(?:2b|2s|3)Digest\b", "BLAKE2B"),
                 (r"\bHMac\b", "HMAC"),
@@ -1881,12 +1980,12 @@ def scan_java(src: str, rel: str) -> list[CryptoFinding]:
                     _emit(findings, seen, rel, lineno, "jwt", "ECDH", f"Nimbus JWE {jv}")
                 elif jv.startswith("PBES2"):
                     _emit(findings, seen, rel, lineno, "jwt", "PBKDF2", f"Nimbus JWE {jv}")
-                    _emit(findings, seen, rel, lineno, "jwt", "AES-256", f"Nimbus JWE {jv}")
+                    _emit(findings, seen, rel, lineno, "jwt", sized("AES-256", jv), f"Nimbus JWE {jv}")
                 else:
-                    _emit(findings, seen, rel, lineno, "jwt", "AES-256", f"Nimbus JWE {jv}")
+                    _emit(findings, seen, rel, lineno, "jwt", sized("AES-256", jv), f"Nimbus JWE {jv}")
             for m in re.finditer(r"\bEncryptionMethod\.(A(?:128|192|256)GCM|A(?:128|192|256)CBC_HS(?:256|384|512))\b", bline):
                 ev = m.group(1)
-                _emit(findings, seen, rel, lineno, "jwt", "AES-256-GCM" if "GCM" in ev else "AES-256-CBC", f"Nimbus {ev}")
+                _emit(findings, seen, rel, lineno, "jwt", sized("AES-256-GCM" if "GCM" in ev else "AES-256-CBC", ev), f"Nimbus {ev}")
                 if "HS" in ev:
                     _emit(findings, seen, rel, lineno, "jwt", "HMAC", f"Nimbus {ev}")
             for m in re.finditer(r"\bCurve\.(P_256|P_384|P_521|SECP256K1|Ed25519|Ed448|X25519|X448)\b", bline):
@@ -1950,12 +2049,27 @@ def scan_java(src: str, rel: str) -> list[CryptoFinding]:
         for m in re.finditer(r"\bDigestUtils\.(md5|sha1|sha256|sha384|sha512|sha3_256|sha3_384|sha3_512)\w*\s*\(", bline):
             _emit(findings, seen, rel, lineno, "repo", m.group(1), f"Commons Codec DigestUtils.{m.group(1)}")
 
+    add_assets(findings, rel, java_assets(nostr_lines))
     return finalize_file_findings(findings)
 
 
 # =============================================================================
 # 4. GO ECOSYSTEM SCANNER (WITH IMPORT ALIAS RESOLUTION)
 # =============================================================================
+
+def _go_sha2(path: str, sym: str) -> str:
+    size = re.search(r"(224|256|384|512)$", sym)
+    return f"SHA-{size.group(1)}" if size else ("SHA-512" if path.endswith("512") else "SHA-256")
+
+
+GO_DOT_IMPORT: dict[str, tuple[str, ...]] = {
+    "crypto/md5": ("New", "Sum"), "crypto/sha1": ("New", "Sum"),
+    "crypto/sha256": ("New", "New224", "Sum256", "Sum224"),
+    "crypto/sha512": ("New", "New384", "New512_224", "New512_256", "Sum512", "Sum384", "Sum512_224", "Sum512_256"),
+    "crypto/des": ("NewCipher", "NewTripleDESCipher"), "crypto/rc4": ("NewCipher",), "crypto/aes": ("NewCipher",),
+    "crypto/rsa": ("GenerateKey", "EncryptOAEP", "DecryptOAEP", "EncryptPKCS1v15", "DecryptPKCS1v15", "SignPKCS1v15", "SignPSS"),
+}
+
 
 def _parse_go_imports(code_joined: str) -> dict[str, str]:
     """Return map of local_package_alias -> full_import_path."""
@@ -1995,10 +2109,10 @@ _GO_SSH_ALGO_MAP: dict[str, tuple[str, ...]] = {
     "diffie-hellman-group-exchange-sha256": ("DH",),
     # Ciphers
     "aes128-ctr": ("AES-128",),
-    "aes192-ctr": ("AES-256-CTR",),
+    "aes192-ctr": ("AES-192",),
     "aes256-ctr": ("AES-256-CTR",),
     "aes128-cbc": ("AES-128-CBC",),
-    "aes192-cbc": ("AES-256-CBC",),
+    "aes192-cbc": ("AES-192",),
     "aes256-cbc": ("AES-256-CBC",),
     "aes128-gcm@openssh.com": ("AES-128-GCM",),
     "aes256-gcm@openssh.com": ("AES-256-GCM",),
@@ -2049,10 +2163,24 @@ _GO_TLS_CURVES: dict[str, str] = {"CurveP256": "ECDHE-P256", "CurveP384": "ECDHE
 
 def scan_go(src: str, rel: str) -> list[CryptoFinding]:
     code_lines, nostr_lines = strip_comments_and_mask_strings(src, "go")
+    join_open_calls(code_lines, nostr_lines)
     findings: list[CryptoFinding] = []
     seen: set[tuple[int, str, str]] = set()
     code_joined = "\n".join(code_lines)
     imports = _parse_go_imports(code_joined)
+
+    # import . "crypto/md5" makes Sum(..) a call into crypto/md5, unless the file defines Sum itself
+    for m in re.finditer(r'(?:^|[\n;(])\s*(?:import\s+)?\.\s+"(crypto/[\w/]+)"', code_joined):
+        path, syms = m.group(1), GO_DOT_IMPORT.get(m.group(1), ())
+        alias = path.split("/")[-1]
+        names = [s for s in syms if not re.search(rf"\bfunc\s+{s}\s*\(", code_joined)]
+        if names and alias not in imports:
+            imports[alias] = path
+            bare = re.compile(rf"(?<![\w.\"])(?=(?:{'|'.join(names)})\s*\()")
+            for i, nl in enumerate(nostr_lines):
+                for hit in reversed([h.start() for h in bare.finditer(nl)]):
+                    nostr_lines[i] = nostr_lines[i][:hit] + alias + "." + nostr_lines[i][hit:]
+                    code_lines[i] = code_lines[i][:hit] + alias + "." + code_lines[i][hit:]
 
     # Map package import paths to aliases present in this file
     path_aliases: dict[str, list[str]] = {}
@@ -2098,6 +2226,12 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
         for lineno, (cline, nline) in enumerate(zip(body_code_lines, body_nostr_lines), 1):
             if not nline.strip():
                 continue
+            counts: dict[str, int] = {}
+
+            def nth(name: str) -> int:
+                counts[name] = counts.get(name, -1) + 1
+                return counts[name]
+
             for m in ap.finditer(nline):
                 sym = m.group(1)
                 if imp_path == "crypto/hpke":
@@ -2121,11 +2255,11 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
                 elif imp_path == "crypto/aes" and sym == "NewCipher":
                     _emit(findings, seen, rel, lineno, "repo", "AES-256-GCM", f"Go {imp_path}.{sym}")
                 elif imp_path == "crypto/md5" and sym in ("New", "Sum"):
-                    _emit(findings, seen, rel, lineno, "repo", "MD5", f"Go {imp_path}.{sym}")
+                    _emit(findings, seen, rel, lineno, "repo", "MD5", f"Go {imp_path}.{sym}", call=nth(sym))
                 elif imp_path == "crypto/sha1" and sym in ("New", "Sum"):
-                    _emit(findings, seen, rel, lineno, "repo", "SHA-1", f"Go {imp_path}.{sym}")
+                    _emit(findings, seen, rel, lineno, "repo", "SHA-1", f"Go {imp_path}.{sym}", call=nth(sym))
                 elif imp_path in ("crypto/sha256", "crypto/sha512") and sym in ("New", "New224", "New384", "New512_224", "New512_256", "Sum256", "Sum224", "Sum512", "Sum384", "Sum512_224", "Sum512_256"):
-                    _emit(findings, seen, rel, lineno, "repo", "SHA-256", f"Go {imp_path}.{sym}")
+                    _emit(findings, seen, rel, lineno, "repo", _go_sha2(imp_path, sym), f"Go {imp_path}.{sym}", call=nth(sym))
                 elif imp_path in ("crypto/sha3", "golang.org/x/crypto/sha3"):
                     _emit(findings, seen, rel, lineno, "repo", "SHA3-256", f"Go {imp_path}.{sym}")
                 elif imp_path in ("crypto/hkdf", "golang.org/x/crypto/hkdf"):
@@ -2152,15 +2286,15 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
                     elif sym in ("EncryptOAEP", "DecryptOAEP"):
                         _emit(findings, seen, rel, lineno, "repo", "RSA-OAEP", f"Go {imp_path}.{sym}")
                     elif sym in ("GenerateKey", "SignPKCS1v15", "VerifyPKCS1v15", "EncryptPKCS1v15", "DecryptPKCS1v15", "PublicKey", "PrivateKey"):
-                        _emit(findings, seen, rel, lineno, "repo", "RSA", f"Go {imp_path}.{sym}")
+                        _emit(findings, seen, rel, lineno, "repo", "RSA", f"Go {imp_path}.{sym}", {"hint": "type_ref"} if sym.endswith("Key") and sym != "GenerateKey" else None)
                 elif imp_path == "crypto/ecdsa" and sym in ("GenerateKey", "SignASN1", "VerifyASN1", "Sign", "Verify", "PublicKey", "PrivateKey"):
-                    _emit(findings, seen, rel, lineno, "repo", "ECDSA", f"Go {imp_path}.{sym}")
+                    _emit(findings, seen, rel, lineno, "repo", "ECDSA", f"Go {imp_path}.{sym}", {"hint": "type_ref"} if sym in ("PublicKey", "PrivateKey") else None)
                 elif imp_path == "crypto/elliptic" and sym in ("P256", "P384", "P521"):
                     _emit(findings, seen, rel, lineno, "repo", sym, f"Go {imp_path}.{sym}")
                 elif imp_path == "crypto/ecdh" and sym in ("X25519", "P256", "P384", "P521"):
                     _emit(findings, seen, rel, lineno, "repo", "X25519" if sym == "X25519" else "ECDH", f"Go {imp_path}.{sym}")
                 elif imp_path == "crypto/ed25519" and sym in ("GenerateKey", "Sign", "Verify", "NewKeyFromSeed", "PublicKey", "PrivateKey"):
-                    _emit(findings, seen, rel, lineno, "repo", "ED25519", f"Go {imp_path}.{sym}")
+                    _emit(findings, seen, rel, lineno, "repo", "ED25519", f"Go {imp_path}.{sym}", {"hint": "type_ref"} if sym in ("PublicKey", "PrivateKey") else None)
                 elif imp_path == "crypto/dsa" and sym in ("GenerateParameters", "GenerateKey", "Sign", "Verify"):
                     _emit(findings, seen, rel, lineno, "repo", "DSA", f"Go {imp_path}.{sym}")
                 elif imp_path == "crypto/hmac" and sym == "New":
@@ -2249,7 +2383,7 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
                     elif sym.startswith("ECDH_ES"):
                         _emit(findings, seen, rel, lineno, "jwt", "ECDH", f"Go JOSE {alias}.{sym}")
                     elif sym.startswith(("A128GCM", "A192GCM", "A256GCM", "A128KW", "A192KW", "A256KW", "A128CBC", "A192CBC", "A256CBC")):
-                        _emit(findings, seen, rel, lineno, "jwt", "AES-256-GCM", f"Go JOSE {alias}.{sym}")
+                        _emit(findings, seen, rel, lineno, "jwt", sized("AES-256-GCM", sym), f"Go JOSE {alias}.{sym}")
                         if "HS" in sym:
                             _emit(findings, seen, rel, lineno, "jwt", "HMAC", f"Go JOSE {alias}.{sym}")
                 elif "go.step.sm/crypto" in imp_path:
@@ -2389,6 +2523,7 @@ def scan_go(src: str, rel: str) -> list[CryptoFinding]:
             elif "SHA256" in xv or "SHA384" in xv or "SHA512" in xv:
                 _emit(findings, seen, rel, lineno, "repo", "SHA-256", f"Go x509.{xv}")
 
+    add_assets(findings, rel, go_assets(nostr_lines, imports))
     return finalize_file_findings(findings)
 
 
@@ -2489,14 +2624,14 @@ def _parse_jwe_or_jws_alg(val: str) -> list[tuple[str, str]]:
     if u.startswith("ECDH-ES"):
         out = [("jwt", "ECDH")]
         if "A128KW" in u or "A192KW" in u or "A256KW" in u:
-            out.append(("jwt", "AES-256"))
+            out.append(("jwt", sized("AES-256", u)))
         return out
     if u.startswith("PBES2-"):
         return [("jwt", "PBKDF2"), ("jwt", "AES-256")]
     if u in ("A128GCM", "A192GCM", "A256GCM", "A128KW", "A192KW", "A256KW", "A128GCMKW", "A192GCMKW", "A256GCMKW"):
-        return [("jwt", "AES-256-GCM")]
+        return [("jwt", sized("AES-256-GCM", u))]
     if u in ("A128CBC-HS256", "A192CBC-HS384", "A256CBC-HS512"):
-        return [("jwt", "AES-256-CBC"), ("jwt", "HMAC")]
+        return [("jwt", sized("AES-256-CBC", u)), ("jwt", "HMAC")]
     if u.startswith(("ML-DSA", "ML-KEM", "SLH-DSA")):
         return [("jwt", u)]
     return []
@@ -2504,6 +2639,7 @@ def _parse_jwe_or_jws_alg(val: str) -> list[tuple[str, str]]:
 
 def scan_js_ts(src: str, rel: str) -> list[CryptoFinding]:
     code_lines, nostr_lines = strip_comments_and_mask_strings(src, "js")
+    join_open_calls(code_lines, nostr_lines)
     findings: list[CryptoFinding] = []
     seen: set[tuple[int, str, str]] = set()
     code_joined = "\n".join(code_lines)
@@ -2598,7 +2734,7 @@ def scan_js_ts(src: str, rel: str) -> list[CryptoFinding]:
             else:
                 _emit(findings, seen, rel, lineno, "repo", cj, f"CryptoJS.{cj}")
                 if cj in ("HmacSHA256", "HmacSHA512"):
-                    _emit(findings, seen, rel, lineno, "repo", "SHA-256", f"CryptoJS.{cj}")
+                    _emit(findings, seen, rel, lineno, "repo", sized("SHA-256", cj), f"CryptoJS.{cj}")
 
         # --- @noble/post-quantum (direct or imported) ---
         for m in re.finditer(r"\b(ml_kem(?:512|768|1024)|ml_dsa(?:44|65|87)|slh_dsa_(?:sha2|shake)_(?:128|192|256)[sf])\b", nline):
@@ -2755,7 +2891,7 @@ def scan_js_ts(src: str, rel: str) -> list[CryptoFinding]:
                 elif "sha1" in low:
                     _emit(findings, seen, rel, lineno, "repo", "SHA-1", f"noble {origin}")
                 elif "sha2" in low or "sha256" in low or "sha384" in low or "sha512" in low or "sha224" in low:
-                    _emit(findings, seen, rel, lineno, "repo", "SHA-256", f"noble {origin}")
+                    _emit(findings, seen, rel, lineno, "repo", sized("SHA-256", low), f"noble {origin}")
                 elif "hmac" in low:
                     _emit(findings, seen, rel, lineno, "repo", "HMAC", f"noble {origin}")
                 elif any(k in low for k in ("hkdf", "pbkdf2", "scrypt", "argon2")):
@@ -2801,4 +2937,7 @@ def scan_js_ts(src: str, rel: str) -> list[CryptoFinding]:
                 for surf, tok in _parse_jwe_or_jws_alg(m.group(1)):
                     _emit(findings, seen, rel, lineno, surf, tok, f"jose generateKeyPair({m.group(1)})")
 
+    for ln, fn in jsonwebtoken_default_hits(nostr_lines, sym_to_pkg):
+        _emit(findings, seen, rel, ln, "jwt", "HMAC", f"jsonwebtoken {fn} default algorithm HS256")
+    add_assets(findings, rel, js_assets(nostr_lines, pkgs, sym_to_pkg))
     return finalize_file_findings(findings)

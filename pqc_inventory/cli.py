@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     scanned_repos = 0
     for rp in repos:
         if rp.exists():
-            findings.extend(scan_repository(rp))
+            findings.extend(scan_repository(rp, assets=True))
             scanned_repos += 1
 
     if include_ssh_pub:
@@ -90,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         "깨짐": int(props["riscon:pqc:count_깨짐"]),
         "버팀": int(props["riscon:pqc:count_버팀"]),
         "모름": int(props["riscon:pqc:count_모름"]),
+        "해당없음": int(props["riscon:pqc:count_해당없음"]),
         "out": str(out_path),
     }
     print(json.dumps(summary, ensure_ascii=False))

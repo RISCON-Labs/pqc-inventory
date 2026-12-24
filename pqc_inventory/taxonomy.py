@@ -1,4 +1,4 @@
-"""NIST PQC & Classical Cryptographic Taxonomy (v0.7.0).
+"""NIST PQC & Classical Cryptographic Taxonomy (v0.7.1).
 
 Standards verified against primary sources (2026-12-04):
   - NIST FIPS 203: ML-KEM (https://csrc.nist.gov/pubs/fips/203/final)
@@ -17,6 +17,7 @@ VERDICT_KO = {
     "broken": "깨짐",
     "survives": "버팀",
     "unknown": "모름",
+    "not_applicable": "해당없음",
 }
 
 FAMILY_TO_QUANTUM_STATUS: dict[str, str] = {
@@ -55,6 +56,11 @@ FAMILY_TO_QUANTUM_STATUS: dict[str, str] = {
     "SHA-3": "HASH_STRONG",
     "BLAKE": "HASH_STRONG",
     "UNKNOWN": "UNKNOWN",
+    # Assets that are not algorithms (keys, certificates, protocol sessions, random draws) carry no quantum status
+    "DRBG": "NOT_APPLICABLE",
+    "KEY-MATERIAL": "NOT_APPLICABLE",
+    "CERTIFICATE": "NOT_APPLICABLE",
+    "PROTOCOL": "NOT_APPLICABLE",
 }
 
 
@@ -181,6 +187,7 @@ ALGO_CATALOG: dict[str, AlgoSpec] = {
     "AES-256-CTR": AlgoSpec("AES-256-CTR", "block-cipher", "survives", 5, 256, "Keep AES-256 (prefer AEAD GCM)", "256-bit symmetric CTR cipher survives Shor/Grover", "", "AES"),
     "AES-256": AlgoSpec("AES-256", "block-cipher", "survives", 5, 256, "Keep AES-256", "256-bit symmetric cipher retains ~128-bit security under Grover", "", "AES"),
     "AES-128": AlgoSpec("AES-128", "block-cipher", "survives", 1, 128, "Prefer AES-256", "Symmetric cipher unaffected by Shor", "", "AES"),
+    "AES-192": AlgoSpec("AES-192", "block-cipher", "survives", 3, 192, "Keep or upgrade to AES-256", "192-bit symmetric cipher retains ~96-bit security under Grover", "", "AES"),
     "CHACHA20-POLY1305": AlgoSpec("ChaCha20-Poly1305", "ae", "survives", 5, 256, "Keep ChaCha20-Poly1305", "256-bit symmetric AEAD retains ~128-bit security under Grover", "", "CHACHA20-POLY1305"),
     "HMAC-SHA256": AlgoSpec("HMAC-SHA256", "mac", "survives", 1, 256, "Keep HMAC-SHA256", "Symmetric MAC survives quantum attacks", "", "HMAC"),
     "HMAC-SHA384": AlgoSpec("HMAC-SHA384", "mac", "survives", 3, 384, "Keep HMAC-SHA384", "Symmetric MAC survives quantum attacks", "", "HMAC"),
@@ -509,10 +516,10 @@ ALIASES: dict[str, str] = {
     "AES256-GCM@OPENSSH.COM": "AES-256-GCM",
     "AES128-GCM@OPENSSH.COM": "AES-128-GCM",
     "AES256-CTR": "AES-256-CTR",
-    "AES192-CTR": "AES-256-CTR",
+    "AES192-CTR": "AES-192",
     "AES128-CTR": "AES-128",
     "AES256-CBC": "AES-256-CBC",
-    "AES192-CBC": "AES-256-CBC",
+    "AES192-CBC": "AES-192",
     "AES128-CBC": "AES-128-CBC",
     "AES-256-GCM-SIV": "AES-256-GCM",
     "AES-128-GCM-SIV": "AES-128-GCM",
@@ -637,8 +644,10 @@ def resolve_algo(raw: str, surface: str = "") -> AlgoSpec:
         return ALGO_CATALOG["AES-256-GCM"]
     if "AES" in key and "128" in key and "GCM" in key:
         return ALGO_CATALOG["AES-128-GCM"]
+    if "AES" in key and "192" in key and "GCM" in key:
+        return ALGO_CATALOG["AES-192-GCM"]
     if "AES" in key:
-        return ALGO_CATALOG["AES-256"]
+        return ALGO_CATALOG["AES-192" if "192" in key else ("AES-128" if "128" in key and "256" not in key else "AES-256")]
     if "CHACHA20" in key:
         return ALGO_CATALOG["CHACHA20-POLY1305"]
     if "RSA" in key:
