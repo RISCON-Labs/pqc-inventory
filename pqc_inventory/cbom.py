@@ -3,11 +3,24 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 import uuid
 
 from . import __version__
 from .asset_rules import SURFACE_TO_ASSET_TYPE
 from .scanners import CryptoFinding
+
+# The engine's word -> the word CycloneDX 1.6 allows for algorithmProperties.primitive
+PRIMITIVE = {"kex": "key-agree"}
+PROTOCOL_TYPES = {"tls", "ssh", "ipsec", "ike", "sstp", "wpa"}
+# On these surfaces "name:number" is an address or a record, not a file and a line
+NOT_FILES = {"tls-kex", "tls-cipher", "tls-cert", "dkim", "dnssec", "runtime-lib"}
+
+
+def occurrence(surface: str, location: str) -> dict:
+    """CycloneDX evidence for one location: the file and, in its own field, the line."""
+    m = None if surface in NOT_FILES else re.fullmatch(r"(.+):(\d+)", location, re.S)
+    return {"location": m[1], "line": int(m[2])} if m else {"location": location}
 
 
 def build_cyclonedx_cbom(
@@ -46,16 +59,17 @@ def build_cyclonedx_cbom(
         crypto_props: dict = {
             "assetType": asset_type,
             "algorithmProperties": {
-                "primitive": f.spec.primitive,
+                "primitive": PRIMITIVE.get(f.spec.primitive, f.spec.primitive),
                 "classicalSecurityLevel": f.spec.classical_bits,
-                "nistQuantumSecurityCategory": f.spec.quantum_cat,
+                "nistQuantumSecurityLevel": f.spec.quantum_cat,
             },
         }
         if f.surface.startswith("asset-") and asset_type != "algorithm":
             # The call creates or parses the object; which algorithm it holds is not visible here
             del crypto_props["algorithmProperties"]
             if asset_type == "protocol":
-                crypto_props["protocolProperties"] = {"type": f.spec.canonical.lower()}
+                kind = f.spec.canonical.lower()
+                crypto_props["protocolProperties"] = {"type": kind if kind in PROTOCOL_TYPES else "other"}
             elif asset_type == "certificate":
                 crypto_props["certificateProperties"] = {"certificateFormat": f.spec.canonical}
             else:
@@ -84,7 +98,7 @@ def build_cyclonedx_cbom(
             "description": f.evidence,
             "cryptoProperties": crypto_props,
             "evidence": {
-                "occurrences": [{"location": f.location}],
+                "occurrences": [occurrence(f.surface, f.location)],
             },
             "properties": props,
         })
@@ -117,7 +131,7 @@ def build_cyclonedx_cbom(
                         "type": "application",
                         "name": "pqc-inventory",
                         "version": __version__,
-                        "vendor": "RISCON Labs",
+                        "publisher": "RISCON Labs",
                     }
                 ]
             },

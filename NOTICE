@@ -5,6 +5,9 @@ This product is dual-licensed under MIT OR Apache-2.0 (see LICENSE-MIT and
 LICENSE-APACHE). This file is the NOTICE file referred to in Section 4(d) of
 the Apache License, Version 2.0.
 
-No third-party source code is vendored in this repository. Runtime features use
+No third-party source code is vendored in this repository. One data file comes
+from another project: tests/schemas/bom-1.6.schema.json is the CycloneDX 1.6
+JSON schema (https://github.com/CycloneDX/specification, Apache License 2.0),
+unchanged and used by the tests only. Runtime features use
 standard language libraries and standard system tools (such as OpenSSL or Go's
 standard library crypto/tls when invoked for live TLS probing).

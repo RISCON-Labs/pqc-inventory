@@ -15,7 +15,7 @@ Assuming Shor's algorithm breaks integer-factorization and discrete-logarithm pr
 - **`모름` (`unknown`)**: Dynamically resolved runtime algorithms, unsigned DNS zones, unobserved DKIM selectors, or unreachable endpoints.
 - **`해당없음` (`not_applicable`)**: Assets that are not algorithms (certificates, protocols, key material, random draws). The scanner lists where they are and gives no quantum verdict.
 
-## Supported Static & Runtime Surfaces (`v0.7.2`)
+## Supported Static & Runtime Surfaces (`v0.7.3`)
 
 - **Source code**: Python, Go, Java, JavaScript/TypeScript, Rust, C, and C++ (`pqc_inventory/lang_scanners.py` + `pqc_inventory/scanners.py`).
 - **Libraries added in `v0.7.0`** (`pqc_inventory/library_rules.py`): BoringSSL/AWS-LC (`EVP_aead_*`, `EVP_hpke_*`, `MLKEM*`, `MLDSA*`, `SLHDSA_*`, `XWING_*`, `X25519`/`ED25519_*`, `SSL_GROUP_*`), Tink key templates (Python, Go, Java), the full `PSA_ALG_*` set, Mbed TLS suite and group constants, wolfSSL groups and hash types, the remaining liboqs schemes, Go `crypto/hpke` and `x/crypto/ssh` constants, Spring Security encoders and `Encryptors`, and JJWT `ENC`/`KEY`. Each table is built from the names the library publishes in its own headers or documentation.
@@ -89,11 +89,11 @@ Negative controls on `holdout_a3`: `ctrl_empty` Det F1 `0.0000`, `ctrl_shifted_l
 
 Seal receipts (`sillok.risconlabs.com`): Freeze `S-20261207-3437`, Static Audit `S-20261207-3440`, Holdout Snapshot `S-20261207-3441`, Pre-Lock Prediction `S-20261207-3442`, Official Resolution `S-20261207-3443`.
 
-## What Changed in `v0.7.0` to `v0.7.2`
+## What Changed in `v0.7.0` to `v0.7.3`
 
-`v0.6.0` was scored once, frozen, on three benchmarks made by other groups; those first scores stand and are not replaced by anything below. `v0.7.0` to `v0.7.2` were then improved with those benchmarks open. The numbers here are therefore **after-improvement scores on development data**, not first scores and not evidence of accuracy on unseen code.
+`v0.6.0` was scored once, frozen, on three benchmarks made by other groups; those first scores stand and are not replaced by anything below. `v0.7.0` to `v0.7.3` were then improved with those benchmarks open. The numbers here are therefore **after-improvement scores on development data**, not first scores and not evidence of accuracy on unseen code.
 
-| Data (TP / FP / FN, F1) | `v0.6.0` | `v0.7.0` (development) | `v0.7.1` (development) | `v0.7.2` (development) |
+| Data (TP / FP / FN, F1) | `v0.6.0` | `v0.7.0` (development) | `v0.7.1` (development) | `v0.7.2`, `v0.7.3` (development) |
 |---|---|---|---|---|
 | groundtruth-pqc `v0.24`, Python | 52 / 0 / 16, 0.867 | 56 / 0 / 12, 0.903 | 67 / 0 / 1, 0.993 | same |
 | groundtruth-pqc `v0.24`, Java | 50 / 4 / 29, 0.752 | 59 / 0 / 20, 0.855 | 79 / 0 / 0, 1.000 | same |
@@ -113,6 +113,8 @@ Seal receipts (`sillok.risconlabs.com`): Freeze `S-20261207-3437`, Static Audit 
 | `hybrid` (chosen) | 323 / 0 / 3 | 6 | 38 | 68 | 19 |
 | `hybrid,named` | 325 / 1 / 1 | 9 | 45 | 68 | 22 |
 | `hybrid,named,implied` | 325 / 5 / 1 | 9 | 45 | 72 | 53 |
+
+**Output format, corrected in `v0.7.3`.** Up to `v0.7.2` the file said CycloneDX 1.6 but broke its schema in three places: the key `nistQuantumSecurityCategory` (now `nistQuantumSecurityLevel`), the primitive `kex` (now `key-agree`) and the tool field `vendor` (now `publisher`). The four groundtruth-pqc folders gave 375 schema errors with `v0.6.0` and give none now. The line number moved from the end of `location` (`file.py:12`) to its own field `line`; the property `riscon:pqc:location` still holds both together. **Readers of the old names must be updated.** What is detected did not change from `v0.7.2`. The tests check the output against the official schema.
 
 The rules for random draws, protocols, certificates and key material follow the published SCANOSS annotation guide, so the large step on Suite C is partly a change of definition: `v0.6.0` did not report these asset types at all.
 
